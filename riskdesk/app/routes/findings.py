@@ -180,6 +180,59 @@ def list_remediated(
     )
 
 
+# --- upload: initial-load CSV / Excel ----------------------------------------
+
+@router.get("/upload/template.csv")
+def upload_template():
+    """Download a filled-in CSV template for the upload path."""
+    from ..upload import generate_template_csv
+    return StreamingResponse(
+        iter([generate_template_csv()]), media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="riskdesk-upload-template.csv"'},
+    )
+
+
+@router.post("/upload/preview")
+async def upload_preview(
+    file: UploadFile = File(...),
+    source: str = "manual",
+    db=Depends(get_session),
+):
+    """Parse an upload and report (total / new / existing / errors) without writing."""
+    from ..upload import parse_upload, preview
+    content = await file.read()
+    records, errors = parse_upload(file.filename or "", content, default_source=source)
+    pv = preview(db, records, source) if records else {
+        "total": 0, "new": 0, "existing": 0, "source": source,
+        "severities": {}, "categories": {}, "sample_new": [],
+    }
+    return {"preview": pv, "errors": errors, "filename": file.filename}
+
+
+@router.post("/upload/commit")
+async def upload_commit(
+    request: Request,
+    file: UploadFile = File(...),
+    source: str = "manual",
+    db=Depends(get_session),
+):
+    """Parse and import. Routes through run_sync_from_records so dedup on
+    (source, source_finding_id) is the same as any connector sync."""
+    from fastapi import HTTPException
+    from ..sync import run_sync_from_records
+    from ..upload import parse_upload
+    actor = current_user(request)
+    content = await file.read()
+    records, errors = parse_upload(file.filename or "", content, default_source=source)
+    if not records and errors:
+        raise HTTPException(422, {"message": "Upload failed to parse.", "errors": errors[:20]})
+    if not records:
+        raise HTTPException(422, "Upload has no data rows.")
+    result = run_sync_from_records(db, source, records, actor=actor)
+    result["parse_errors"] = errors
+    return result
+
+
 @router.post("/findings/import-historical")
 async def import_historical_findings(
     request: Request, file: UploadFile = File(...), db=Depends(get_session),

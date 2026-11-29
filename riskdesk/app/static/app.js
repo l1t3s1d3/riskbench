@@ -3925,6 +3925,83 @@ async function _submitTicket(findingIds) {
   };
 })();
 
+// ---------------------------------------------------------------- Initial-load upload (CSV / Excel)
+
+(function wireInitialUpload() {
+  const input = $('uploadFile');
+  if (!input) return;
+  const sourceInput = $('uploadSource');
+  const previewBtn = $('uploadPreviewBtn');
+  const commitBtn = $('uploadCommitBtn');
+  const filenameEl = $('uploadFilename');
+  const resultEl = $('uploadPreviewResult');
+
+  const refresh = () => {
+    const has = input.files && input.files[0];
+    previewBtn.disabled = !has;
+    commitBtn.disabled = !has;
+    filenameEl.textContent = has ? input.files[0].name : '';
+  };
+  input.onchange = () => { refresh(); resultEl.innerHTML = ''; };
+
+  const build = async (method) => {
+    const fd = new FormData();
+    fd.append('file', input.files[0]);
+    const src = (sourceInput.value || 'manual').trim();
+    // Bypass the api() helper so the browser sets the multipart boundary.
+    const res = await fetch(`/api/upload/${method}?source=${encodeURIComponent(src)}`, {
+      method: 'POST', body: fd, headers: { 'X-RiskDesk-User': currentUser() },
+    });
+    if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+    return res.json();
+  };
+
+  previewBtn.onclick = async () => {
+    resultEl.innerHTML = '<div class="spin">Parsing…</div>';
+    try {
+      const r = await build('preview');
+      const p = r.preview;
+      const errs = r.errors || [];
+      const sev = Object.entries(p.severities || {})
+        .map(([k, v]) => `<span class="tag">${esc(k)}: ${v}</span>`).join(' ');
+      resultEl.innerHTML = `
+        <div><b>${p.total.toLocaleString()}</b> rows parsed ·
+          <b style="color:var(--seal)">${p.new.toLocaleString()} new</b> ·
+          <b>${p.existing.toLocaleString()} already in RiskDesk</b>
+          <span class="hint">(dedup on <code>(source=${esc(p.source)}, source_finding_id)</code>)</span></div>
+        <div style="margin-top:6px">${sev}</div>
+        ${errs.length ? `<div class="hint" style="margin-top:8px;color:var(--seal)">
+          ${errs.length} row${errs.length > 1 ? 's' : ''} skipped:
+          <ul style="margin:4px 0 0 18px">${errs.slice(0, 10).map(
+            (e) => `<li>row ${e.row}: ${esc(e.message)}</li>`).join('')}</ul></div>` : ''}
+        ${p.sample_new.length ? `<details style="margin-top:8px"><summary class="hint">
+          Sample new rows</summary><ul style="margin:4px 0 0 18px">${p.sample_new.map(
+            (s) => `<li>${esc(s.canonical_id)} on ${esc(s.asset)} (${esc(s.severity)})</li>`
+          ).join('')}</ul></details>` : ''}`;
+    } catch (e) {
+      resultEl.innerHTML = `<div class="hint" style="color:var(--seal)">${esc(e.message)}</div>`;
+    }
+  };
+
+  commitBtn.onclick = async () => {
+    resultEl.innerHTML = '<div class="spin">Importing…</div>';
+    try {
+      const r = await build('commit');
+      resultEl.innerHTML = `<div><b>Import complete.</b>
+        ${r.findings} rows processed, <b>${r.new} new</b>, ${r.assets} assets.
+        ${r.parse_errors && r.parse_errors.length
+          ? `<span class="hint">· ${r.parse_errors.length} rows skipped</span>` : ''}
+      </div>`;
+      toast(`Imported ${r.new} new findings`);
+      input.value = '';
+      refresh();
+      if (typeof loadSources === 'function') loadSources();
+    } catch (e) {
+      resultEl.innerHTML = `<div class="hint" style="color:var(--seal)">${esc(e.message)}</div>`;
+    }
+  };
+})();
+
 // ---------------------------------------------------------------- Wiz file import
 
 (function wireWizImport() {

@@ -1,0 +1,372 @@
+"""Initial-load import from a CSV or Excel file.
+
+Lets a reviewer upload a spreadsheet of live vulnerabilities and seed
+RiskDesk without needing a connector plumbed in. Downstream syncs from
+Wiz/Falcon/GitHub then dedupe against the uploaded rows cleanly because
+the import routes through :func:`app.sync.run_sync_from_records` — the
+same path connectors use — so every row is keyed on
+``(source, source_finding_id)`` and existing rows upsert in place.
+
+The parser is generous about column headers (case-insensitive, accepts
+common aliases). A row needs at minimum::
+
+  canonical_id    the CVE/GHSA id  (synonyms: cve, cve_id)
+  asset           asset name       (synonyms: host, hostname, resource)
+  severity        critical|high|medium|low|info  (synonyms: priority, risk)
+
+Everything else is optional.
+"""
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import io
+from dataclasses import asdict
+from typing import Iterable
+
+from .connectors.base import (
+    NormalizedAsset, NormalizedRecord, NormalizedVuln, parse_ts, purl,
+)
+from .enums import FindingCategory, FindingStatus, Source, normalize_severity
+
+
+# Column aliases. Keys are the canonical field names on NormalizedRecord /
+# NormalizedAsset / NormalizedVuln; values are header strings we accept.
+_ALIASES = {
+    "canonical_id": {"canonical_id", "cve", "cve_id", "ghsa", "vulnerability_id",
+                     "vuln_id", "id", "advisory"},
+    "cve_id": {"cve_id", "cve"},
+    "title": {"title", "name", "summary"},
+    "description": {"description", "details"},
+    "cvss_score": {"cvss", "cvss_score", "score"},
+    "cvss_vector": {"cvss_vector", "vector"},
+    "severity": {"severity", "priority", "risk", "risk_level", "criticality"},
+    "epss_score": {"epss", "epss_score"},
+    "kev": {"kev", "known_exploited", "kev_flag"},
+    "source": {"source", "scanner", "tool"},
+    "source_finding_id": {"source_finding_id", "finding_id", "external_id", "ref"},
+    "category": {"category", "finding_type", "kind"},
+    "status": {"status", "state"},
+    "asset": {"asset", "asset_name", "host", "hostname", "resource", "target", "machine"},
+    "asset_type": {"asset_type", "resource_type", "type"},
+    "asset_id": {"asset_id", "source_asset_id", "resource_id"},
+    "os_name": {"os", "os_name", "operating_system"},
+    "ip_address": {"ip", "ip_address", "ipaddr"},
+    "cloud_provider": {"cloud", "cloud_provider", "provider"},
+    "cloud_account": {"account", "cloud_account", "subscription"},
+    "region": {"region", "zone", "cloud_region"},
+    "environment": {"environment", "env"},
+    "owner": {"owner", "team", "assignee"},
+    "business_unit": {"business_unit", "bu", "org_unit"},
+    "internet_facing": {"internet_facing", "public", "exposed"},
+    "data_classification": {"data_classification", "classification", "sensitivity"},
+    "component": {"component", "package", "library"},
+    "component_version": {"component_version", "version", "package_version"},
+    "component_key": {"component_key", "purl"},
+    "ecosystem": {"ecosystem", "package_ecosystem", "registry"},
+    "location": {"location", "file", "path"},
+    "fix_available": {"fix_available", "has_fix", "patch_available"},
+    "fix_version": {"fix_version", "fixed_in", "patched_in"},
+    "first_detected": {"first_detected", "detected", "discovered", "seen",
+                        "first_seen"},
+    "last_seen": {"last_seen", "last_observed", "updated"},
+    "source_url": {"source_url", "url", "advisory_url"},
+    "remediation": {"remediation", "fix", "recommendation"},
+}
+
+_ALIAS_LOOKUP = {alias.lower(): canonical
+                 for canonical, aliases in _ALIASES.items()
+                 for alias in aliases}
+
+
+# Columns in the downloadable CSV template. Keep the required ones first so
+# a new user can fill the minimum set and go.
+TEMPLATE_COLUMNS = [
+    "canonical_id", "asset", "severity",
+    "status", "category", "source", "source_finding_id",
+    "title", "cvss_score", "epss_score", "kev", "cve_id",
+    "asset_type", "os_name", "ip_address", "cloud_provider", "cloud_account",
+    "region", "environment", "owner", "business_unit",
+    "internet_facing", "data_classification",
+    "component", "component_version", "ecosystem",
+    "location", "fix_available", "fix_version", "first_detected", "last_seen",
+    "source_url", "remediation", "description",
+]
+
+TEMPLATE_SAMPLE = {
+    "canonical_id": "CVE-2024-1234",
+    "asset": "web-prod-01",
+    "severity": "high",
+    "status": "open",
+    "category": "os_vuln",
+    "source": "manual",
+    "source_finding_id": "vendor-123",
+    "title": "Example vulnerability",
+    "cvss_score": "7.5",
+    "epss_score": "0.12",
+    "kev": "false",
+    "cve_id": "CVE-2024-1234",
+    "asset_type": "server",
+    "os_name": "Ubuntu 22.04",
+    "ip_address": "10.0.0.10",
+    "cloud_provider": "aws",
+    "cloud_account": "prod-aws",
+    "region": "us-east-1",
+    "environment": "production",
+    "owner": "platform-team",
+    "business_unit": "Engineering",
+    "internet_facing": "false",
+    "data_classification": "internal",
+    "component": "openssl",
+    "component_version": "1.1.1k",
+    "ecosystem": "deb",
+    "location": "/usr/lib/ssl",
+    "fix_available": "true",
+    "fix_version": "1.1.1n",
+    "first_detected": "2026-10-01",
+    "last_seen": "2026-11-20",
+    "source_url": "https://example.com/advisory/123",
+    "remediation": "apt install openssl=1.1.1n-0ubuntu2.1",
+    "description": "Buffer overflow in ssl handshake.",
+}
+
+
+def generate_template_csv() -> str:
+    """Download-ready CSV template with one example row and column help."""
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=TEMPLATE_COLUMNS)
+    w.writeheader()
+    w.writerow(TEMPLATE_SAMPLE)
+    buf.seek(0)
+    return buf.read()
+
+
+# ---------- parsing ----------
+
+class UploadError(Exception):
+    """One row (or the whole file) failed to parse."""
+
+
+def _normalize_headers(fieldnames: Iterable[str]) -> dict[str, str]:
+    """Map raw header -> canonical field name. Unknown headers stay with
+    their raw lowercased name so the caller can include them in `raw`.
+    """
+    out: dict[str, str] = {}
+    for h in fieldnames:
+        if not h:
+            continue
+        clean = h.strip().lower().replace(" ", "_")
+        out[h] = _ALIAS_LOOKUP.get(clean, clean)
+    return out
+
+
+def _coerce_bool(v) -> bool | None:
+    if v is None or v == "":
+        return None
+    if isinstance(v, bool):
+        return v
+    s = str(v).strip().lower()
+    if s in ("1", "true", "yes", "y", "t"):
+        return True
+    if s in ("0", "false", "no", "n", "f"):
+        return False
+    return None
+
+
+def _coerce_float(v) -> float | None:
+    if v is None or v == "":
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _row_to_record(row: dict, row_num: int, default_source: str) -> NormalizedRecord:
+    """Turn one normalized row into a NormalizedRecord. Raises UploadError
+    with a row number on missing required fields."""
+    canonical = (row.get("canonical_id") or row.get("cve_id") or "").strip()
+    asset_name = (row.get("asset") or "").strip()
+    if not canonical:
+        raise UploadError(f"Row {row_num}: canonical_id (CVE/GHSA) is required.")
+    if not asset_name:
+        raise UploadError(f"Row {row_num}: asset is required.")
+
+    sev = normalize_severity(row.get("severity"), _coerce_float(row.get("cvss_score"))).value
+    source = (row.get("source") or default_source or Source.MANUAL.value).strip().lower()
+
+    source_finding_id = (row.get("source_finding_id") or "").strip()
+    if not source_finding_id:
+        # Stable per-(cve, asset, source) so re-uploading the same row dedupes.
+        source_finding_id = f"upload:{source}:{canonical}:{asset_name}"
+
+    status = (row.get("status") or FindingStatus.OPEN.value).strip().lower()
+    category = (row.get("category") or FindingCategory.OS_VULN.value).strip().lower()
+
+    asset = NormalizedAsset(
+        source_asset_id=(row.get("asset_id") or asset_name).strip(),
+        name=asset_name,
+        asset_type=row.get("asset_type") or None,
+        os_name=row.get("os_name") or None,
+        ip_address=row.get("ip_address") or None,
+        cloud_provider=row.get("cloud_provider") or None,
+        cloud_account=row.get("cloud_account") or None,
+        region=row.get("region") or None,
+        environment=row.get("environment") or None,
+        internet_facing=_coerce_bool(row.get("internet_facing")),
+        data_classification=row.get("data_classification") or None,
+        owner=row.get("owner") or None,
+        tags={"business_unit": row["business_unit"]}
+             if row.get("business_unit") else {},
+    )
+
+    vuln = NormalizedVuln(
+        canonical_id=canonical,
+        cve_id=row.get("cve_id") or (canonical if canonical.startswith("CVE-") else None),
+        title=row.get("title") or canonical,
+        description=row.get("description") or None,
+        cvss_score=_coerce_float(row.get("cvss_score")),
+        cvss_vector=row.get("cvss_vector") or None,
+        severity=sev,
+        epss_score=_coerce_float(row.get("epss_score")),
+        kev=bool(_coerce_bool(row.get("kev"))),
+        remediation=row.get("remediation") or None,
+    )
+
+    component = row.get("component") or None
+    component_version = row.get("component_version") or None
+    component_key = row.get("component_key") or purl(
+        row.get("ecosystem"), component)
+
+    first = parse_ts(row.get("first_detected"))
+    last = parse_ts(row.get("last_seen")) or first
+
+    return NormalizedRecord(
+        source_finding_id=source_finding_id,
+        category=category,
+        asset=asset,
+        vuln=vuln,
+        severity=sev,
+        source_severity=row.get("severity"),
+        status=status,
+        component=component,
+        component_version=component_version,
+        component_key=component_key,
+        location=row.get("location") or None,
+        fix_available=bool(_coerce_bool(row.get("fix_available"))),
+        fix_version=row.get("fix_version") or None,
+        first_detected=first,
+        last_seen=last,
+        source_url=row.get("source_url") or None,
+        raw={"uploaded": True, "source_row": row_num},
+    )
+
+
+def parse_csv(data: bytes, default_source: str = "manual") -> tuple[list[NormalizedRecord], list[dict]]:
+    """Return (records, errors). Errors is a list of {row, message} dicts."""
+    text = data.decode("utf-8-sig", errors="replace")
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames:
+        return [], [{"row": 0, "message": "No header row found."}]
+    header_map = _normalize_headers(reader.fieldnames)
+    records: list[NormalizedRecord] = []
+    errors: list[dict] = []
+    for i, raw_row in enumerate(reader, start=2):  # row 1 is the header
+        row = {header_map[k]: (v.strip() if isinstance(v, str) else v)
+               for k, v in raw_row.items() if k is not None}
+        try:
+            records.append(_row_to_record(row, i, default_source))
+        except UploadError as e:
+            errors.append({"row": i, "message": str(e)})
+    return records, errors
+
+
+def parse_xlsx(data: bytes, default_source: str = "manual") -> tuple[list[NormalizedRecord], list[dict]]:
+    """Return (records, errors) from an Excel (.xlsx) workbook. Uses the
+    first worksheet; the first row is the header."""
+    try:
+        from openpyxl import load_workbook
+    except ImportError:
+        return [], [{"row": 0, "message": ("openpyxl is not installed on this server. "
+                                            "Convert the file to CSV or install openpyxl.")}]
+    wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    ws = wb.active
+    rows_iter = ws.iter_rows(values_only=True)
+    try:
+        header = next(rows_iter)
+    except StopIteration:
+        return [], [{"row": 0, "message": "Workbook is empty."}]
+    headers = [str(h) if h is not None else "" for h in header]
+    header_map = _normalize_headers(headers)
+    records: list[NormalizedRecord] = []
+    errors: list[dict] = []
+    for i, raw_row in enumerate(rows_iter, start=2):
+        if raw_row is None:
+            continue
+        if all(v is None or (isinstance(v, str) and not v.strip()) for v in raw_row):
+            continue
+        row = {}
+        for h, v in zip(headers, raw_row):
+            key = header_map.get(h, h.strip().lower())
+            if isinstance(v, dt.datetime):
+                v = v.isoformat()
+            row[key] = v
+        try:
+            records.append(_row_to_record(row, i, default_source))
+        except UploadError as e:
+            errors.append({"row": i, "message": str(e)})
+    return records, errors
+
+
+def parse_upload(filename: str, data: bytes, default_source: str = "manual"):
+    """Dispatch on filename extension."""
+    name = (filename or "").lower()
+    if name.endswith(".xlsx"):
+        return parse_xlsx(data, default_source)
+    # Default to CSV — covers .csv, .tsv-ish, unknown extensions.
+    return parse_csv(data, default_source)
+
+
+# ---------- preview ----------
+
+def preview(db, records: list[NormalizedRecord], source: str) -> dict:
+    """Dry-run counts without writing anything.
+
+    All rows in `records` land under the same source bucket (the one the
+    reviewer chose on the upload form). Dedup is decided against
+    existing rows in that source using (source, source_finding_id)."""
+    from sqlalchemy import select
+    from .models import Finding
+
+    severities: dict[str, int] = {}
+    categories: dict[str, int] = {}
+    for r in records:
+        severities[r.severity] = severities.get(r.severity, 0) + 1
+        categories[r.category] = categories.get(r.category, 0) + 1
+
+    sfids = [r.source_finding_id for r in records]
+    existing_sfids: set[str] = set()
+    # Pull in chunks of 500 to stay well under SQLite's IN-list limit.
+    for i in range(0, len(sfids), 500):
+        chunk = sfids[i:i + 500]
+        rows = db.execute(
+            select(Finding.source_finding_id)
+            .where(Finding.source == source, Finding.source_finding_id.in_(chunk))
+        ).scalars().all()
+        existing_sfids.update(rows)
+
+    new_records = [r for r in records if r.source_finding_id not in existing_sfids]
+    sample_new = [
+        {"canonical_id": r.vuln.canonical_id, "asset": r.asset.name,
+         "severity": r.severity, "source_finding_id": r.source_finding_id}
+        for r in new_records[:10]
+    ]
+    return {
+        "total": len(records),
+        "new": len(new_records),
+        "existing": len(records) - len(new_records),
+        "source": source,
+        "severities": severities,
+        "categories": categories,
+        "sample_new": sample_new,
+    }

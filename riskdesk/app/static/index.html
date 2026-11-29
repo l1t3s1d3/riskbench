@@ -296,6 +296,34 @@
       </div>
     </div>
     <div id="sourceCards" class="source-grid"></div>
+
+    <div class="toolbar">
+      <div class="toolbar-left"><span class="count">Initial load from CSV / Excel</span></div>
+      <div class="toolbar-right">
+        <a href="/api/upload/template.csv" class="btn-ghost">Download template</a>
+      </div>
+    </div>
+    <div class="source-card" style="padding:14px 18px">
+      <div class="hint" style="margin-bottom:10px">
+        Seed RiskDesk from a spreadsheet when you don't yet have a connector hooked up.
+        Rows dedupe on <code>(source, source_finding_id)</code>, so re-uploading an updated
+        file is safe and future connector syncs merge cleanly.
+      </div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <label class="hint">Save as source:
+          <input id="uploadSource" type="text" value="manual" style="width:120px">
+        </label>
+        <label class="btn-ghost" style="cursor:pointer">
+          Choose file…
+          <input type="file" id="uploadFile" accept=".csv,.xlsx,.tsv" hidden>
+        </label>
+        <span id="uploadFilename" class="hint"></span>
+        <button id="uploadPreviewBtn" class="btn-ghost" disabled>Preview</button>
+        <button id="uploadCommitBtn" class="btn btn-seal" disabled>Import</button>
+      </div>
+      <div id="uploadPreviewResult" style="margin-top:10px"></div>
+    </div>
+
     <div class="toolbar"><div class="toolbar-left"><span class="count">API configuration</span></div></div>
     <div id="configCards" class="source-grid"></div>
     <div class="toolbar"><div class="toolbar-left"><span class="count">Import schedules</span></div></div>
