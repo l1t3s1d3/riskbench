@@ -107,3 +107,76 @@ def test_parse_upload_dispatches_on_extension():
     records, errors = parse_upload("vulns.csv", CSV_SIMPLE.encode("utf-8"))
     assert errors == []
     assert len(records) == 3
+
+
+# --- JSON uploads -----------------------------------------------------------
+
+JSON_ARRAY = b'[{"canonical_id":"CVE-J1","asset":"j-host","severity":"high"},' \
+             b'{"canonical_id":"CVE-J2","asset":"j-host","severity":"low"}]'
+
+
+def test_parse_json_top_level_array():
+    from app.upload import parse_json
+    records, errors = parse_json(JSON_ARRAY)
+    assert errors == []
+    assert [r.vuln.canonical_id for r in records] == ["CVE-J1", "CVE-J2"]
+
+
+def test_parse_json_wrapped_object():
+    from app.upload import parse_json
+    body = b'{"findings":[{"canonical_id":"CVE-W1","asset":"w-host","severity":"critical"}]}'
+    records, errors = parse_json(body)
+    assert errors == []
+    assert records[0].severity == "critical"
+
+
+def test_parse_json_jsonl_one_per_line():
+    from app.upload import parse_json
+    body = (b'{"canonical_id":"CVE-L1","asset":"l-host","severity":"high"}\n'
+            b'{"canonical_id":"CVE-L2","asset":"l-host","severity":"medium"}\n')
+    records, errors = parse_json(body)
+    assert errors == []
+    assert len(records) == 2
+
+
+def test_parse_json_flattens_nested_asset_and_vuln():
+    """JSON exports often nest the asset/vuln as sub-objects. The parser
+    should accept them without requiring the caller to flatten first."""
+    from app.upload import parse_json
+    body = (b'[{"source":"scanner-x","source_finding_id":"abc",'
+            b'"asset":{"name":"nested-host","owner":"team-a"},'
+            b'"vuln":{"canonical_id":"CVE-NEST-1","severity":"high"}}]')
+    records, errors = parse_json(body)
+    assert errors == []
+    assert records[0].asset.name == "nested-host"
+    assert records[0].vuln.canonical_id == "CVE-NEST-1"
+    assert records[0].asset.owner == "team-a"
+
+
+def test_parse_json_rejects_malformed():
+    from app.upload import parse_json
+    records, errors = parse_json(b'{"not valid json')
+    assert records == []
+    assert errors
+
+
+def test_parse_upload_dispatches_to_json():
+    records, errors = parse_upload("vulns.json", JSON_ARRAY)
+    assert errors == []
+    assert len(records) == 2
+
+
+def test_commit_imports_json(client, db):
+    body = (b'[{"canonical_id":"CVE-JCOMMIT-1","asset":"host-j1","severity":"high"},'
+            b'{"canonical_id":"CVE-JCOMMIT-2","asset":"host-j2","severity":"medium"}]')
+    r = client.post("/api/upload/commit?source=manual",
+                    files={"file": ("vulns.json", body, "application/json")})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["findings"] == 2
+    assert data["new"] == 2
+    # Re-upload: fully deduped.
+    r2 = client.post("/api/upload/commit?source=manual",
+                     files={"file": ("vulns.json", body, "application/json")})
+    assert r2.status_code == 200
+    assert r2.json()["new"] == 0

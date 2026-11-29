@@ -318,11 +318,120 @@ def parse_xlsx(data: bytes, default_source: str = "manual") -> tuple[list[Normal
     return records, errors
 
 
+def parse_json(data: bytes, default_source: str = "manual") -> tuple[list[NormalizedRecord], list[dict]]:
+    """Return (records, errors) from a JSON upload.
+
+    Accepts three shapes:
+      * a top-level array of row objects
+      * an object with one of `findings`, `vulnerabilities`, `data`,
+        `items`, `rows` holding the array
+      * JSON Lines (one object per line)
+
+    Each row is the same flat dict the CSV parser expects, so the same
+    aliases and required fields apply.
+    """
+    import json
+    text = data.decode("utf-8-sig", errors="replace").strip()
+    if not text:
+        return [], [{"row": 0, "message": "File is empty."}]
+
+    rows = None
+    # Try strict JSON first (array or object wrapper), then fall back to ndjson.
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        parsed = None
+
+    if parsed is None:
+        rows = []
+        for i, line in enumerate(text.splitlines(), start=1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError as e:
+                return [], [{"row": i, "message": f"Invalid JSON on line {i}: {e}"}]
+            if not isinstance(obj, dict):
+                return [], [{"row": i, "message": f"Line {i} is not a JSON object."}]
+            rows.append(obj)
+    elif isinstance(parsed, list):
+        rows = parsed
+    elif isinstance(parsed, dict):
+        for key in ("findings", "vulnerabilities", "data", "items", "rows", "results"):
+            if isinstance(parsed.get(key), list):
+                rows = parsed[key]
+                break
+        if rows is None:
+            # Single-row shorthand: treat the whole object as one row.
+            rows = [parsed]
+    else:
+        return [], [{"row": 0, "message": "Top-level JSON must be an array or object."}]
+
+    if not rows:
+        return [], [{"row": 0, "message": "No records found in JSON payload."}]
+
+    records: list[NormalizedRecord] = []
+    errors: list[dict] = []
+    for i, raw in enumerate(rows, start=1):
+        if not isinstance(raw, dict):
+            errors.append({"row": i, "message": "Row is not an object."})
+            continue
+        # Flatten any nested asset / vuln sub-objects so the same aliases apply.
+        row = _flatten_row(raw)
+        # Re-map aliased keys to canonical names.
+        header_map = _normalize_headers(row.keys())
+        canonical_row = {header_map.get(k, k.lower()): v for k, v in row.items()}
+        try:
+            records.append(_row_to_record(canonical_row, i, default_source))
+        except UploadError as e:
+            errors.append({"row": i, "message": str(e)})
+    return records, errors
+
+
+def _flatten_row(obj: dict) -> dict:
+    """Flatten shallow nesting like {asset: {name: ..., owner: ...}} so the
+    alias table matches. The sub-object's canonical name (e.g. the asset's
+    `name`) becomes the parent key's value so `asset` stays a flat string.
+    Scalar keys win over nested ones on collision."""
+    flat: dict = {}
+    # First pass: scalar keys at top level.
+    for k, v in obj.items():
+        if not isinstance(v, dict):
+            flat[k] = v
+
+    # Second pass: lift nested sub-objects. Known containers get their
+    # identifying field promoted to the parent key.
+    identity_field = {
+        "asset": ("name", "hostname", "id"),
+        "resource": ("name", "id"),
+        "host": ("name", "hostname"),
+        "vuln": ("canonical_id", "cve_id", "id"),
+        "vulnerability": ("canonical_id", "cve_id", "id"),
+    }
+    for k, v in obj.items():
+        if not isinstance(v, dict):
+            continue
+        # Lift every sub-key at the top level (so owner, severity, etc.
+        # from an asset/vuln block pick up their aliases) but do not
+        # overwrite a scalar the caller set explicitly.
+        for sub_k, sub_v in v.items():
+            flat.setdefault(sub_k, sub_v)
+        if k in identity_field and not flat.get(k):
+            for candidate in identity_field[k]:
+                if v.get(candidate):
+                    flat[k] = v[candidate]
+                    break
+    return flat
+
+
 def parse_upload(filename: str, data: bytes, default_source: str = "manual"):
     """Dispatch on filename extension."""
     name = (filename or "").lower()
     if name.endswith(".xlsx"):
         return parse_xlsx(data, default_source)
+    if name.endswith(".json") or name.endswith(".jsonl") or name.endswith(".ndjson"):
+        return parse_json(data, default_source)
     # Default to CSV — covers .csv, .tsv-ish, unknown extensions.
     return parse_csv(data, default_source)
 
