@@ -1,0 +1,35 @@
+# Context is the repo root, so most of what's here is not part of the image.
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+.venv
+venv
+.env
+.env.*
+!riskdesk/.env.production.example
+.git
+.gitignore
+*.md
+!README.md
+node_modules
+.idea
+.vscode
+*.swp
+dist
+build
+
+# Subprojects we do not want in the RiskDesk image.
+devsecops-pipeline/
+deploy/
+docker-compose.yml
+
+# Runtime data that must stay out of the image.
+riskdesk/data/
+riskdesk/*.db
+riskdesk/*.db-wal
+riskdesk/*.db-shm

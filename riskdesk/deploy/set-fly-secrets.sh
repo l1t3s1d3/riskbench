@@ -17,8 +17,8 @@ ENV_FILE="${1:-.env.production}"
 
 if [[ ! -f "$ENV_FILE" ]]; then
   echo "Error: $ENV_FILE not found." >&2
-  echo "Copy .env.production.example to .env.production, fill in the secrets," >&2
-  echo "and rerun this script." >&2
+  echo "Copy riskdesk/.env.production.example to .env.production (at the repo" >&2
+  echo "root, next to fly.toml), fill in the secrets, and rerun this script." >&2
   exit 1
 fi
 
