@@ -166,6 +166,98 @@ def test_parse_upload_dispatches_to_json():
     assert len(records) == 2
 
 
+XML_GENERIC = b"""<?xml version="1.0"?>
+<findings>
+  <finding>
+    <canonical_id>CVE-X-1</canonical_id>
+    <asset>xml-host-1</asset>
+    <severity>high</severity>
+  </finding>
+  <finding>
+    <canonical_id>CVE-X-2</canonical_id>
+    <asset>xml-host-2</asset>
+    <severity>medium</severity>
+  </finding>
+</findings>"""
+
+
+def test_parse_xml_generic_container():
+    from app.upload import parse_xml
+    records, errors = parse_xml(XML_GENERIC)
+    assert errors == []
+    assert [r.vuln.canonical_id for r in records] == ["CVE-X-1", "CVE-X-2"]
+    assert records[0].asset.name == "xml-host-1"
+    assert records[0].severity == "high"
+
+
+def test_parse_xml_attribute_values():
+    """Attribute-style XML should also be parsed: <finding cve="..." asset="..."/>."""
+    from app.upload import parse_xml
+    body = b"""<?xml version='1.0'?>
+<vulns>
+  <vuln cve="CVE-ATTR-1" asset="attr-host" severity="critical"/>
+</vulns>"""
+    records, errors = parse_xml(body)
+    assert errors == []
+    assert records[0].vuln.canonical_id == "CVE-ATTR-1"
+    assert records[0].severity == "critical"
+
+
+def test_parse_xml_nessus_report():
+    from app.upload import parse_xml
+    body = b"""<?xml version="1.0"?>
+<NessusClientData_v2>
+  <Report>
+    <ReportHost name="nessus-host-1">
+      <HostProperties>
+        <tag name="host-ip">10.0.0.5</tag>
+        <tag name="operating-system">Ubuntu 22.04</tag>
+      </HostProperties>
+      <ReportItem port="443" severity="3" pluginID="54321">
+        <cve>CVE-NESSUS-1</cve>
+        <description>Test finding</description>
+      </ReportItem>
+      <ReportItem port="22" severity="4" pluginID="54322">
+        <cve>CVE-NESSUS-2</cve>
+      </ReportItem>
+    </ReportHost>
+  </Report>
+</NessusClientData_v2>"""
+    records, errors = parse_xml(body)
+    assert errors == []
+    assert len(records) == 2
+    assert records[0].asset.name == "nessus-host-1"
+    assert records[0].asset.ip_address == "10.0.0.5"
+    assert records[0].asset.os_name == "Ubuntu 22.04"
+    # Nessus numeric severity maps to the name scale.
+    assert records[0].severity == "high"
+    assert records[1].severity == "critical"
+    assert records[0].vuln.canonical_id == "CVE-NESSUS-1"
+
+
+def test_parse_xml_rejects_malformed():
+    from app.upload import parse_xml
+    records, errors = parse_xml(b"<not>closed")
+    assert records == []
+    assert errors
+    assert "parse" in errors[0]["message"].lower()
+
+
+def test_parse_upload_dispatches_to_xml():
+    records, errors = parse_upload("vulns.xml", XML_GENERIC)
+    assert errors == []
+    assert len(records) == 2
+
+
+def test_commit_imports_xml(client, db):
+    r = client.post("/api/upload/commit?source=manual",
+                    files={"file": ("vulns.xml", XML_GENERIC, "application/xml")})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["findings"] == 2
+    assert data["new"] == 2
+
+
 def test_commit_imports_json(client, db):
     body = (b'[{"canonical_id":"CVE-JCOMMIT-1","asset":"host-j1","severity":"high"},'
             b'{"canonical_id":"CVE-JCOMMIT-2","asset":"host-j2","severity":"medium"}]')

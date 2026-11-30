@@ -425,6 +425,128 @@ def _flatten_row(obj: dict) -> dict:
     return flat
 
 
+def parse_xml(data: bytes, default_source: str = "manual") -> tuple[list[NormalizedRecord], list[dict]]:
+    """Return (records, errors) from an XML upload.
+
+    Autodetects three common shapes:
+      * Nessus report (``<ReportHost>`` / ``<ReportItem>`` with hostname
+        on ``ReportHost``).
+      * A container element whose children are the repeating records
+        (e.g. ``<findings><finding>...</finding></findings>`` or
+        ``<vulnerabilities><vulnerability>...</vulnerability></vulnerabilities>``).
+      * Any root whose immediate children share a tag; those children
+        are treated as records.
+
+    Each record's XML attributes and simple child elements become flat
+    row fields, so the same alias table and required fields apply.
+    """
+    try:
+        from defusedxml import ElementTree as ET
+    except ImportError:
+        return [], [{"row": 0, "message": ("defusedxml is not installed on this server. "
+                                            "Install defusedxml or convert the file to CSV/JSON.")}]
+
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as e:
+        return [], [{"row": 0, "message": f"XML parse error: {e}"}]
+    if root is None:
+        return [], [{"row": 0, "message": "Empty XML document."}]
+
+    # Nessus has a very specific shape: expand each ReportItem with its host.
+    is_nessus = _strip_ns(root.tag) == "NessusClientData_v2" or \
+        any(_strip_ns(e.tag) == "ReportHost" for e in root.iter())
+
+    row_dicts: list[dict] = []
+    if is_nessus:
+        for host in root.iter():
+            if _strip_ns(host.tag) != "ReportHost":
+                continue
+            hostname = host.get("name") or host.get("hostname") or ""
+            # Properties live under HostProperties.
+            props = {}
+            hp = next((c for c in host if _strip_ns(c.tag) == "HostProperties"), None)
+            if hp is not None:
+                for tag in hp:
+                    name = tag.get("name")
+                    if name and tag.text:
+                        props[name.lower()] = tag.text.strip()
+            for item in host:
+                if _strip_ns(item.tag) != "ReportItem":
+                    continue
+                row = _xml_element_to_row(item)
+                row.setdefault("asset", hostname or props.get("host-fqdn") or props.get("host-ip") or "")
+                row.setdefault("ip_address", props.get("host-ip"))
+                row.setdefault("os_name", props.get("operating-system"))
+                row.setdefault("canonical_id",
+                                row.get("cve") or row.get("cve_id") or
+                                f"nessus:{row.get('pluginid') or row.get('id', 'unknown')}")
+                # Nessus severity is 0-4 numeric: map to names.
+                sev = row.get("severity")
+                if sev in ("0", "1", "2", "3", "4"):
+                    row["severity"] = {
+                        "0": "info", "1": "low", "2": "medium",
+                        "3": "high", "4": "critical",
+                    }[sev]
+                row_dicts.append(row)
+    else:
+        # Generic shape: find the repeating container.
+        children = list(root)
+        # If the root itself only has one container child whose grandchildren
+        # repeat (findings > finding), step into it.
+        if len(children) == 1 and len(list(children[0])) > 0 and \
+                _all_same_tag(list(children[0])):
+            children = list(children[0])
+        for el in children:
+            row_dicts.append(_xml_element_to_row(el))
+
+    if not row_dicts:
+        return [], [{"row": 0, "message": "No repeating record elements found in XML."}]
+
+    records: list[NormalizedRecord] = []
+    errors: list[dict] = []
+    for i, raw in enumerate(row_dicts, start=1):
+        header_map = _normalize_headers(raw.keys())
+        row = {header_map.get(k, k.lower()): v for k, v in raw.items()}
+        try:
+            records.append(_row_to_record(row, i, default_source))
+        except UploadError as e:
+            errors.append({"row": i, "message": str(e)})
+    return records, errors
+
+
+def _strip_ns(tag: str) -> str:
+    """Strip the ``{namespace}`` prefix an XML parser leaves on tags."""
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _all_same_tag(elements) -> bool:
+    if not elements:
+        return False
+    first = _strip_ns(elements[0].tag)
+    return all(_strip_ns(e.tag) == first for e in elements)
+
+
+def _xml_element_to_row(el) -> dict:
+    """Flatten one XML element into a dict of attributes + simple-child text."""
+    row: dict = {}
+    # Attributes.
+    for k, v in el.attrib.items():
+        row[k.lower()] = v
+    # Child text; collapse repeated children into a comma-joined list.
+    for child in el:
+        tag = _strip_ns(child.tag).lower()
+        text = (child.text or "").strip()
+        if not text and child.attrib:
+            # e.g. <severity level="high"/> — fall back to its first attr value.
+            text = next(iter(child.attrib.values()), "")
+        if tag in row and row[tag]:
+            row[tag] = f"{row[tag]}, {text}" if text else row[tag]
+        elif text:
+            row[tag] = text
+    return row
+
+
 def parse_upload(filename: str, data: bytes, default_source: str = "manual"):
     """Dispatch on filename extension."""
     name = (filename or "").lower()
@@ -432,6 +554,8 @@ def parse_upload(filename: str, data: bytes, default_source: str = "manual"):
         return parse_xlsx(data, default_source)
     if name.endswith(".json") or name.endswith(".jsonl") or name.endswith(".ndjson"):
         return parse_json(data, default_source)
+    if name.endswith(".xml") or name.endswith(".nessus"):
+        return parse_xml(data, default_source)
     # Default to CSV — covers .csv, .tsv-ish, unknown extensions.
     return parse_csv(data, default_source)
 
