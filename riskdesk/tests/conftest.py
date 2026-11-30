@@ -52,8 +52,13 @@ from app.models import Asset, AssetGroup, Finding, Ticket, TicketFinding, User, 
 def _create_tables():
     """Create all tables before each test and drop them after."""
     Base.metadata.create_all(_engine)
+    # Flush the in-process TTL cache between tests so a cached result from
+    # the previous test's data can't bleed into the current one.
+    from app.cache import invalidate_all
+    invalidate_all()
     yield
     Base.metadata.drop_all(_engine)
+    invalidate_all()
 
 
 @pytest.fixture()

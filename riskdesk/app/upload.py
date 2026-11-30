@@ -283,7 +283,9 @@ def parse_csv(data: bytes, default_source: str = "manual") -> tuple[list[Normali
 
 def parse_xlsx(data: bytes, default_source: str = "manual") -> tuple[list[NormalizedRecord], list[dict]]:
     """Return (records, errors) from an Excel (.xlsx) workbook. Uses the
-    first worksheet; the first row is the header."""
+    first worksheet; the first row is the header. Autodetects the native
+    Wiz export shape and applies its column map, otherwise falls back to
+    the generic alias-based parser."""
     try:
         from openpyxl import load_workbook
     except ImportError:
@@ -297,6 +299,14 @@ def parse_xlsx(data: bytes, default_source: str = "manual") -> tuple[list[Normal
     except StopIteration:
         return [], [{"row": 0, "message": "Workbook is empty."}]
     headers = [str(h) if h is not None else "" for h in header]
+
+    # Wiz "All vulnerabilities" exports have a distinctive combination of
+    # headers; when we see them we route through the Wiz mapper instead of
+    # the generic alias pipeline so the Wiz-specific quirks (UUID IDs,
+    # CVE-less Name field, PURL-style DetailedName) get handled correctly.
+    if _looks_like_wiz(headers):
+        return _parse_wiz_xlsx(headers, rows_iter, default_source)
+
     header_map = _normalize_headers(headers)
     records: list[NormalizedRecord] = []
     errors: list[dict] = []
@@ -315,6 +325,157 @@ def parse_xlsx(data: bytes, default_source: str = "manual") -> tuple[list[Normal
             records.append(_row_to_record(row, i, default_source))
         except UploadError as e:
             errors.append({"row": i, "message": str(e)})
+    return records, errors
+
+
+# ---------- Wiz "All vulnerabilities" export --------------------------------
+
+_WIZ_SEVERITY = {
+    "critical": "critical", "high": "high", "medium": "medium",
+    "low": "low", "informational": "info", "info": "info", "none": "info",
+}
+
+_WIZ_STATUS = {
+    "open": "open", "active": "open",
+    "resolved": "fixed", "closed": "fixed", "fixed": "fixed",
+}
+
+_WIZ_ASSET_CATEGORY = {
+    "VIRTUAL_MACHINE": "os_vuln",
+    "COMPUTE_INSTANCE": "os_vuln",
+    "KUBERNETES_NODE": "os_vuln",
+    "CONTAINER_IMAGE": "container",
+    "CONTAINER": "container",
+    "SERVERLESS": "cloud_vuln",
+    "FUNCTION": "cloud_vuln",
+}
+
+
+def _looks_like_wiz(headers: list[str]) -> bool:
+    hs = {h.strip() for h in headers if h}
+    # Any two of these uniquely identify the Wiz export shape.
+    hits = sum(1 for marker in ("WizURL", "DetailedName", "HasCisaKevExploit",
+                                 "VendorSeverity", "ProviderUniqueId") if marker in hs)
+    return hits >= 2
+
+
+def _parse_wiz_xlsx(headers: list[str], rows_iter, default_source: str
+                    ) -> tuple[list[NormalizedRecord], list[dict]]:
+    """Map Wiz export columns onto NormalizedRecord."""
+    import re as _re
+    cve_pattern = _re.compile(r"^CVE-\d{4}-\d{3,}$", _re.IGNORECASE)
+
+    def _wiz_severity(row: dict) -> str:
+        for key in ("Severity", "VendorSeverity", "NvdSeverity", "CVSSSeverity"):
+            v = row.get(key)
+            if v:
+                sv = _WIZ_SEVERITY.get(str(v).strip().lower())
+                if sv:
+                    return sv
+        return "info"
+
+    def _canonical(row: dict) -> tuple[str, str | None]:
+        name = (row.get("Name") or "").strip()
+        if name and cve_pattern.match(name):
+            return name.upper(), name.upper()
+        # Wiz Name is a finding-type label (e.g. "End-of-Life Version of
+        # Technology") when there is no CVE; fall back to the row ID so the
+        # canonical id is still deterministic per finding.
+        wid = (row.get("ID") or "").strip()
+        return (f"wiz:{wid}" if wid else f"wiz:{name or 'unknown'}"), None
+
+    def _category(row: dict) -> str:
+        at = (row.get("AssetType") or "").strip().upper()
+        return _WIZ_ASSET_CATEGORY.get(at, "cloud_vuln")
+
+    def _ip(row: dict) -> str | None:
+        ips = row.get("IpAddresses")
+        if not ips:
+            return None
+        # Wiz emits "10.0.0.1; 10.0.0.2" for multi-homed resources.
+        return str(ips).split(";")[0].strip() or None
+
+    source = (default_source or "wiz").strip().lower() or "wiz"
+    records: list[NormalizedRecord] = []
+    errors: list[dict] = []
+    for i, raw_row in enumerate(rows_iter, start=2):
+        if raw_row is None:
+            continue
+        if all(v is None or (isinstance(v, str) and not v.strip()) for v in raw_row):
+            continue
+        row = {h: v for h, v in zip(headers, raw_row)}
+        try:
+            wiz_id = (row.get("ID") or "").strip()
+            asset_name = (row.get("AssetName") or "").strip()
+            asset_id = (row.get("AssetID") or asset_name).strip()
+            if not asset_name:
+                raise UploadError(f"Row {i}: AssetName missing.")
+            if not wiz_id:
+                raise UploadError(f"Row {i}: ID missing (Wiz finding id).")
+
+            canonical_id, cve_id = _canonical(row)
+            sev = _wiz_severity(row)
+            status_raw = (row.get("FindingStatus") or row.get("Status") or "open").strip().lower()
+            status = _WIZ_STATUS.get(status_raw, "open")
+
+            detailed = (row.get("DetailedName") or "").strip()
+            component = component_key = None
+            if detailed.startswith("pkg:") and "/" in detailed:
+                component_key = detailed
+                component = detailed.rsplit("/", 1)[-1]
+            elif detailed:
+                component = detailed
+                component_key = purl(None, detailed)
+
+            asset = NormalizedAsset(
+                source_asset_id=asset_id,
+                name=asset_name,
+                asset_type=(row.get("AssetType") or None),
+                os_name=(row.get("OperatingSystem") or None),
+                ip_address=_ip(row),
+                cloud_provider=(row.get("CloudPlatform") or None),
+                cloud_account=(row.get("SubscriptionName") or None),
+                region=(row.get("AssetRegion") or None),
+                tags={"wiz_tags": str(row["Tags"])} if row.get("Tags") else {},
+            )
+
+            score = row.get("Score")
+            vuln = NormalizedVuln(
+                canonical_id=canonical_id,
+                cve_id=cve_id,
+                title=(row.get("Name") or canonical_id),
+                description=(row.get("CVEDescription") or row.get("Description") or None),
+                cvss_score=_coerce_float(score),
+                severity=sev,
+                epss_score=_coerce_float(row.get("Exploitation Probability (EPSS)")),
+                kev=bool(_coerce_bool(row.get("HasCisaKevExploit"))),
+                remediation=(row.get("Remediation") or None),
+            )
+
+            records.append(NormalizedRecord(
+                source_finding_id=wiz_id,
+                category=_category(row),
+                asset=asset,
+                vuln=vuln,
+                severity=sev,
+                source_severity=(row.get("Severity") or None),
+                status=status,
+                component=component,
+                component_version=(row.get("Version") or None),
+                component_key=component_key,
+                location=(row.get("LocationPath") or None),
+                fix_available=bool(row.get("FixedVersion")),
+                fix_version=(row.get("FixedVersion") or None),
+                first_detected=parse_ts(row.get("FirstDetected")),
+                last_seen=parse_ts(row.get("LastDetected")),
+                resolved_at=parse_ts(row.get("ResolvedAt")),
+                source_url=(row.get("WizURL") or row.get("Link") or None),
+                raw={"uploaded": True, "source_row": i, "wiz_export": True},
+            ))
+        except UploadError as e:
+            errors.append({"row": i, "message": str(e)})
+        except Exception as e:
+            errors.append({"row": i, "message": f"Parse error: {e}"})
     return records, errors
 
 

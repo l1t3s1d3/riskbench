@@ -182,15 +182,15 @@ def run_sync(source: str, demo: bool = False, limit: int | None = None,
         # coverage. Flush the TTL cache so the next page load sees fresh data.
         from .cache import invalidate_all
         invalidate_all()
-        # Absorb new OS findings into the standard patching cadence so the
-        # adjudication queue only shows exceptions. Done before the rollup
-        # rebuild so the first dashboard read reflects the fresh tags.
+        # Run the import-rules engine (which includes the routine_fix default
+        # rule) against the fresh findings so the adjudication queue stays
+        # focused on exceptions.
         try:
-            from .routine_fix import auto_tag_routine_fixes
-            auto_tag_routine_fixes(db)
+            from .import_rules import apply_rules
+            apply_rules(db)
         except Exception as e:
             import logging
-            logging.getLogger(__name__).warning("auto_tag_routine_fixes failed: %s", e)
+            logging.getLogger(__name__).warning("import rules failed: %s", e)
         from .rollup import mark_stale
         mark_stale(db)
         db.close()

@@ -137,7 +137,7 @@ def facets_endpoint(f: FindingFilter = Depends(_filter_from_query), db=Depends(g
 
 @router.get("/findings/grouped")
 def list_grouped(
-    by: str = Query(..., pattern="^(cve|asset|component|component_version|asset_type|owner|business_unit|ecosystem)$"),
+    by: str = Query(..., pattern="^(cve|asset|component|component_version|technology|asset_type|owner|business_unit|ecosystem)$"),
     group_sort: str = Query("count", pattern="^(count|severity|score|assets|label)$"),
     page: int = 1,
     page_size: int = Query(50, ge=1, le=500),
