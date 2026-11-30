@@ -70,9 +70,13 @@ def retire_for_scope(db, scope_type: str, scope_key: str, actor: str = AUTO_ACTO
 
 
 def retire_for_findings(db, finding_ids: list[int], actor: str = AUTO_ACTOR) -> int:
-    """Expire any still-approved auto routine_fix adjudications attached to
-    these findings. Call this whenever a human decision supersedes the
-    auto tag, so the human's decision becomes the governing resolution.
+    """Expire any still-approved auto-applied adjudication attached to these
+    findings. Call this whenever a human decision supersedes an auto tag,
+    so the human's decision becomes the governing resolution.
+
+    Matches on the `system:` actor prefix rather than one specific actor
+    so routine-fix auto-tags, import-rule auto-tags, and any future
+    system-applied decision all get retired together.
 
     Does not commit; caller owns the transaction.
     """
@@ -82,8 +86,7 @@ def retire_for_findings(db, finding_ids: list[int], actor: str = AUTO_ACTOR) -> 
         select(Adjudication).join(AdjudicationApplication,
                                    AdjudicationApplication.adjudication_id == Adjudication.id)
         .where(Adjudication.state == AdjudicationState.APPROVED.value,
-               Adjudication.disposition == Disposition.ROUTINE_FIX.value,
-               Adjudication.requested_by == AUTO_ACTOR,
+               Adjudication.requested_by.like("system:%"),
                AdjudicationApplication.finding_id.in_(finding_ids))
     ).unique().scalars().all()
     for adj in rows:

@@ -404,6 +404,106 @@ def manage_pipeline_container(service: str, action: str, request: Request):
     return pipeline_service.manage_container(action, service)
 
 
+# --- import rules -----------------------------------------------------------
+
+from ..models import ImportRule  # noqa: E402
+
+_RULE_FIELDS = (
+    "name", "description", "enabled", "priority",
+    "categories", "severities", "sources",
+    "max_age_days", "kev_only", "component_key_prefix",
+    "disposition", "review_days", "expires_days",
+    "justification", "assigned_to",
+)
+
+
+def _rule_dict(r: ImportRule) -> dict:
+    return {
+        "id": r.id,
+        "name": r.name,
+        "description": r.description,
+        "enabled": r.enabled,
+        "priority": r.priority,
+        "categories": r.categories or [],
+        "severities": r.severities or [],
+        "sources": r.sources or [],
+        "max_age_days": r.max_age_days,
+        "kev_only": bool(r.kev_only),
+        "component_key_prefix": r.component_key_prefix,
+        "disposition": r.disposition,
+        "review_days": r.review_days,
+        "expires_days": r.expires_days,
+        "justification": r.justification,
+        "assigned_to": r.assigned_to,
+        "applied_count": r.applied_count,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+        "created_by": r.created_by,
+    }
+
+
+@router.get("/rules/import")
+def list_import_rules(db=Depends(get_session)):
+    rows = db.execute(
+        select(ImportRule).order_by(ImportRule.priority.asc(), ImportRule.id.asc())
+    ).scalars().all()
+    return {"rules": [_rule_dict(r) for r in rows]}
+
+
+@router.post("/rules/import")
+def create_import_rule(request: Request, body: dict = Body(...),
+                       db=Depends(get_session)):
+    actor = current_user(request)
+    if not body.get("name"):
+        raise HTTPException(422, "name is required")
+    if not body.get("disposition"):
+        raise HTTPException(422, "disposition is required")
+    row = ImportRule(created_by=actor,
+                     **{k: body.get(k) for k in _RULE_FIELDS if k in body})
+    db.add(row)
+    db.commit()
+    return _rule_dict(row)
+
+
+@router.put("/rules/import/{rule_id}")
+def update_import_rule(rule_id: int, request: Request,
+                       body: dict = Body(...), db=Depends(get_session)):
+    row = db.get(ImportRule, rule_id)
+    if row is None:
+        raise HTTPException(404, "Rule not found")
+    for k in _RULE_FIELDS:
+        if k in body:
+            setattr(row, k, body[k])
+    db.commit()
+    return _rule_dict(row)
+
+
+@router.delete("/rules/import/{rule_id}")
+def delete_import_rule(rule_id: int, request: Request, db=Depends(get_session)):
+    row = db.get(ImportRule, rule_id)
+    if row is None:
+        raise HTTPException(404, "Rule not found")
+    db.delete(row)
+    db.commit()
+    return {"deleted": rule_id}
+
+
+@router.post("/rules/import/{rule_id}/preview")
+def preview_import_rule(rule_id: int, db=Depends(get_session)):
+    from .. import import_rules as import_rules_service
+    row = db.get(ImportRule, rule_id)
+    if row is None:
+        raise HTTPException(404, "Rule not found")
+    return import_rules_service.preview(db, row)
+
+
+@router.post("/rules/import/apply")
+def apply_import_rules(request: Request, db=Depends(get_session)):
+    """Run every enabled rule across open findings right now."""
+    from .. import import_rules as import_rules_service
+    actor = current_user(request)
+    return import_rules_service.apply_rules(db, actor=actor)
+
+
 # --- storage ----------------------------------------------------------------
 
 @router.get("/storage/stats")

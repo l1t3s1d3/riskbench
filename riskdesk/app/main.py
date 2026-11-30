@@ -41,6 +41,10 @@ async def lifespan(app: FastAPI):
         cc_service.apply_all_from_db(db)
         from .decision_templates import seed_defaults as seed_decision_templates
         seed_decision_templates(db)
+        from .import_rules import seed_defaults as seed_import_rules
+        n_rules = seed_import_rules(db)
+        if n_rules:
+            logging.info("Seeded %d default import rules", n_rules)
         n = adj_service.expire_lapsed(db)
         if n:
             logging.info("Expired %d lapsed decisions on startup", n)

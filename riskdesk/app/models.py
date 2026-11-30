@@ -307,6 +307,46 @@ class SyncRun(Base):
     delta = Column(CompressedJSON, default=dict)
 
 
+class ImportRule(Base):
+    """Rule applied to findings at sync / upload time to pre-dispose them.
+
+    When a rule matches a finding (and no other decision governs it yet),
+    an adjudication in the rule's disposition is created automatically.
+    The classic example is "OS and 3rd-party software patches less than
+    60 days old → routine_fix with a 30-day review" so routine patching
+    work doesn't sit in the adjudication queue.
+
+    Rules run in priority order (lowest number first). The first
+    matching rule wins; subsequent rules are skipped for that finding.
+    """
+    __tablename__ = "import_rules"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(256), nullable=False)
+    description = Column(Text)
+    enabled = Column(Boolean, default=True, nullable=False, index=True)
+    priority = Column(Integer, default=100, nullable=False)
+
+    # Match criteria -- all non-empty conditions must hold for the rule to fire.
+    categories = Column(JSON, default=list)
+    severities = Column(JSON, default=list)
+    sources = Column(JSON, default=list)
+    max_age_days = Column(Integer, nullable=True)
+    kev_only = Column(Boolean, default=False, nullable=False)
+    component_key_prefix = Column(String(256))
+
+    # Action.
+    disposition = Column(String(32), nullable=False)
+    review_days = Column(Integer, nullable=True)
+    expires_days = Column(Integer, nullable=True)
+    justification = Column(Text)
+    assigned_to = Column(String(256))
+
+    applied_count = Column(Integer, default=0, nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+    created_by = Column(String(256))
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
 class DashboardRollup(Base):
     """Singleton row holding the materialized dashboard payload.
 

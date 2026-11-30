@@ -469,7 +469,7 @@ def facets(db, f: FindingFilter) -> dict:
 
 GROUPABLE = (
     "cve", "asset", "component", "component_version",
-    "asset_type", "owner", "business_unit", "ecosystem",
+    "technology", "asset_type", "owner", "business_unit", "ecosystem",
 )
 
 # For each group dimension, the scope type a bulk decision on the group
@@ -480,6 +480,7 @@ GROUPABLE = (
 GROUP_SCOPE_SUGGESTION = {
     "cve": "vuln",
     "component": "component",       # only when component_key is present
+    "technology": "component",      # aggregated view: same scope semantics
     "asset": "finding",
     "component_version": "finding",
     "asset_type": "finding",
@@ -513,6 +514,19 @@ def _group_key(by: str, row) -> tuple[str, str] | None:
         if not row.component:
             return None
         return row.component, row.component
+    if by == "technology":
+        # One row per normalised tech name across versions AND package formats.
+        # Pulls the bare name out of pkg:<eco>/<name> so pkg:npm/lodash and
+        # pkg:deb/lodash collapse into the same "lodash" group, and anything
+        # not in PURL form falls back to its component label lowercased.
+        ck = row.component_key or ""
+        if ck.startswith("pkg:") and "/" in ck[4:]:
+            name = ck[4:].split("/", 1)[1].split("@", 1)[0]
+            if name:
+                return name.lower(), name
+        if row.component:
+            return row.component.lower(), row.component
+        return None
     if by == "component_version":
         if not row.component:
             return None

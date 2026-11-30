@@ -710,7 +710,9 @@ function renderPager() {
 
 const GROUP_BY_LABEL = {
   cve: 'CVE', asset: 'Asset', component: 'Component',
-  component_version: 'Component + version', asset_type: 'Asset type',
+  component_version: 'Component + version',
+  technology: 'Technology (across versions)',
+  asset_type: 'Asset type',
   owner: 'Owner', business_unit: 'Business unit', ecosystem: 'Ecosystem',
 };
 

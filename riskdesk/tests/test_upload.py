@@ -243,6 +243,64 @@ def test_parse_xml_rejects_malformed():
     assert "parse" in errors[0]["message"].lower()
 
 
+def test_wiz_xlsx_is_detected_and_mapped():
+    """Hand-craft a tiny .xlsx matching the Wiz export header set and
+    confirm the Wiz branch of parse_xlsx picks it up."""
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.append([
+        "ID", "WizURL", "Name", "CVSSSeverity", "Severity", "VendorSeverity",
+        "HasCisaKevExploit", "FindingStatus",
+        "FirstDetected", "LastDetected", "DetailedName", "Version", "FixedVersion",
+        "AssetID", "AssetName", "AssetType", "AssetRegion", "CloudPlatform",
+        "SubscriptionName", "OperatingSystem", "IpAddresses", "LocationPath",
+        "ProviderUniqueId",
+    ])
+    ws.append([
+        "d8ef98b0-aaaa-bbbb-cccc-1111", "https://wiz/x", "CVE-2024-11111",
+        "High", "High", "High", "FALSE", "Open",
+        "2026-10-01T00:00:00Z", "2026-11-28T00:00:00Z",
+        "pkg:csharp/Microsoft.IdentityModel.JsonWebTokens", "6.35.0", "8.23.0",
+        "asset-uuid-1", "aztmediafunction", "SERVERLESS", "eastus", "Azure",
+        "Pay-As-You-Go Dev/Test", None, None, "/.azurefunctions/x.dll",
+        "/subscriptions/x/resourcegroups/y",
+    ])
+    ws.append([
+        "d8ef98b0-aaaa-bbbb-cccc-2222", "https://wiz/y",
+        "End-of-Life Version of Technology",
+        "Medium", "Medium", "Medium", "FALSE", "Open",
+        "2026-11-20T00:00:00Z", "2026-11-28T00:00:00Z",
+        "pkg:deb/openssl", "1.1.1k", "1.1.1n",
+        "asset-uuid-2", "ubuntu-prod-01", "VIRTUAL_MACHINE", "us-east-1", "AWS",
+        "prod", "Ubuntu 22.04", "10.0.0.1; 10.0.0.2", "/usr/lib/ssl",
+        "arn:aws:ec2:...",
+    ])
+    import io
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    from app.upload import parse_xlsx
+    records, errors = parse_xlsx(buf.getvalue(), default_source="wiz")
+    assert errors == []
+    assert len(records) == 2
+
+    # CVE-shaped Name becomes the canonical_id.
+    assert records[0].vuln.canonical_id == "CVE-2024-11111"
+    assert records[0].component_key == "pkg:csharp/Microsoft.IdentityModel.JsonWebTokens"
+    assert records[0].asset.name == "aztmediafunction"
+    assert records[0].asset.cloud_provider == "Azure"
+    assert records[0].category == "cloud_vuln"  # SERVERLESS → cloud_vuln
+    assert records[0].fix_available is True
+    assert records[0].fix_version == "8.23.0"
+
+    # Non-CVE Name falls back to the Wiz UUID as canonical_id.
+    assert records[1].vuln.canonical_id.startswith("wiz:d8ef98b0-aaaa-bbbb-cccc-2222")
+    assert records[1].asset.os_name == "Ubuntu 22.04"
+    assert records[1].asset.ip_address == "10.0.0.1"  # first IP only
+    assert records[1].category == "os_vuln"           # VIRTUAL_MACHINE → os_vuln
+
+
 def test_parse_upload_dispatches_to_xml():
     records, errors = parse_upload("vulns.xml", XML_GENERIC)
     assert errors == []
