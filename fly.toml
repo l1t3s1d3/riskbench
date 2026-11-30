@@ -1,16 +1,21 @@
 # Fly.io config for RiskDesk.
 #
+# Lives at the repo root so Fly's GitHub integration (`fly launch` run
+# from the repository root, as the "Launch on Fly" button does) finds
+# it and the matching root-level Dockerfile without any manual config.
+#
 # Change `app` and `primary_region` for your own account, then:
-#   fly launch --no-deploy --copy-config          # one-time: create the app
-#   fly volumes create riskdesk_data --size 50    # one-time: persistent SQLite disk (grow later with `fly volumes extend`)
-#   deploy/set-fly-secrets.sh .env.production     # push secrets (see deploy/fly.md)
-#   fly deploy                                    # ship it
+#   fly launch --no-deploy --copy-config                   # one-time: create the app
+#   fly volumes create riskdesk_data --size 50             # one-time: persistent SQLite disk (grow later with `fly volumes extend`)
+#   riskdesk/deploy/set-fly-secrets.sh .env.production     # push secrets (see riskdesk/deploy/fly.md)
+#   fly deploy                                             # ship it
 
 app = "riskdesk"
 primary_region = "iad"                              # pick the region closest to you
 
 [build]
   dockerfile = "Dockerfile"
+  ignorefile = ".dockerignore"
 
 [env]
   # DB file lives on the attached volume so it survives deploys.

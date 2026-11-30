@@ -8,11 +8,11 @@ RUN groupadd -r riskdesk && useradd -r -g riskdesk -d /app riskdesk
 
 WORKDIR /app
 
-COPY requirements.txt .
+COPY riskdesk/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && \
     pip install --no-cache-dir python-pptx
 
-COPY app/ app/
+COPY riskdesk/app/ app/
 
 RUN mkdir -p /data && chown riskdesk:riskdesk /data
 

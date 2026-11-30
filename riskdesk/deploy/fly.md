@@ -10,14 +10,18 @@ you run three commands locally.
 2. The `fly` CLI (aka `flyctl`): https://fly.io/docs/flyctl/install/
 3. Sign in once: `fly auth login`
 
-All commands below assume you are in the `riskdesk/` directory of this
-repo (next to `fly.toml` and `Dockerfile`).
+All commands below run from the **repository root**, which is where
+`Dockerfile` and `fly.toml` live so Fly's own tooling (and its GitHub
+integration / "Launch on Fly" button) finds them without extra
+configuration. The build context is also the repo root, so the
+Dockerfile's COPY paths are `riskdesk/requirements.txt` and
+`riskdesk/app/` — nothing else gets baked in.
 
 ## First deploy (one-time setup)
 
 ### 1. Pick an app name and region
 
-Edit `fly.toml` and change:
+Edit `fly.toml` at the repo root and change:
 
 - `app = "riskdesk"` — Fly app names are globally unique. Change it to
   something like `riskdesk-<yourcompany>`.
@@ -44,14 +48,15 @@ them.
 fly volumes create riskdesk_data --size 50 --region <same region as fly.toml>
 ```
 
-- **Sizing:** 50 GB is a comfortable default. At ~1 KB compressed per finding
-  plus audit log, adjudications, and sync history, that comfortably holds
-  several million findings with years of history. Fly bills at $0.15 per
-  GB / month (so 50 GB ≈ $7.50 / month), and you can grow it later with
-  `fly volumes extend <id> --size <new-gb>` without downtime. Avoid
-  sizing below 20 GB — once you hit the cap, writes start failing and
-  the UI shuts you out. SQLite also keeps a write-ahead log (`.db-wal`)
-  that can briefly double disk use during heavy sync.
+- **Sizing:** 50 GB is a comfortable default. At ~1 KB compressed per
+  finding plus audit log, adjudications, and sync history, that
+  comfortably holds several million findings with years of retention.
+  Fly bills at $0.15 per GB / month (so 50 GB ≈ $7.50 / month), and
+  you can grow the volume later with `fly volumes extend <id> --size
+  <new-gb>` without downtime. Avoid sizing below 20 GB — once you hit
+  the cap, writes start failing and the UI shuts you out. SQLite also
+  keeps a write-ahead log (`.db-wal`) that can briefly double disk use
+  during heavy sync.
 - The name `riskdesk_data` must match `[[mounts]].source` in `fly.toml`.
 
 ### 4. Upload your secrets
@@ -60,9 +65,9 @@ Copy the template, fill in the ones you need (missing connectors just
 show "Not configured"), then push them in one batch:
 
 ```sh
-cp .env.production.example .env.production
+cp riskdesk/.env.production.example .env.production
 # edit .env.production — fill WIZ_*, FALCON_*, GITHUB_*, auth, etc.
-deploy/set-fly-secrets.sh .env.production
+riskdesk/deploy/set-fly-secrets.sh .env.production
 ```
 
 The script batches every key into a single `fly secrets set` call so
@@ -97,7 +102,7 @@ fly deploy
 Edit `.env.production` (never commit it) and rerun:
 
 ```sh
-deploy/set-fly-secrets.sh .env.production
+riskdesk/deploy/set-fly-secrets.sh .env.production
 ```
 
 Or set / unset one key at a time:
