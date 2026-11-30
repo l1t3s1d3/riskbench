@@ -90,6 +90,14 @@ fly open
 
 ## Updating later
 
+> ⚠️ **Never run `fly launch` against this app a second time.** It
+> rewrites `fly.toml` in Fly's canonical format and in doing so
+> clobbers the `processes.app` value (changing it to the full
+> `python -m app.cli serve`). That breaks the deploy because Fly
+> appends `processes.app` to the Dockerfile's ENTRYPOINT (which
+> already provides `python -m app.cli`). Use `fly deploy` for every
+> subsequent push.
+
 ### Pushing new code
 
 ```sh

@@ -1,7 +1,14 @@
-# fly.toml app configuration file generated for riskbench on 2026-11-30T05:11:38Z
-#
-# See https://docs.fly.io/reference/configuration for information about how to use this file.
-#
+# ┌───────────────────────────────────────────────────────────────────────────┐
+# │ DO NOT run `fly launch` against this app after the initial create.        │
+# │ `fly launch` rewrites this file in Fly's canonical format and in doing    │
+# │ so will clobber the processes.app value below, replacing it with the     │
+# │ full "python -m app.cli serve" string. That breaks the deploy because    │
+# │ Fly appends processes.app to the Dockerfile's ENTRYPOINT (which already   │
+# │ supplies `python -m app.cli`), so the container ends up running          │
+# │ `python -m app.cli python -m app.cli serve` and argparse exits 2.         │
+# │                                                                          │
+# │ For ongoing deploys, use `fly deploy` only. See riskdesk/deploy/fly.md.   │
+# └───────────────────────────────────────────────────────────────────────────┘
 
 app = 'riskbench'
 primary_region = 'iad'
@@ -18,7 +25,10 @@ primary_region = 'iad'
   TZ = 'UTC'
 
 [processes]
-  app = 'python -m app.cli serve'
+  # Just the subcommand -- Fly concatenates ENTRYPOINT ("python -m app.cli")
+  # with this value to form the container's actual command. Setting the full
+  # "python -m app.cli serve" here would run it twice. Do not "fix" this.
+  app = 'serve'
 
 [[mounts]]
   source = 'riskdesk_data'
@@ -37,17 +47,19 @@ primary_region = 'iad'
     hard_limit = 50
     soft_limit = 25
 
+  # Grace periods are generous so init_db + seed + scheduler have room to
+  # finish on a cold boot before Fly starts failing the machine.
   [[http_service.checks]]
     interval = '30s'
     timeout = '5s'
-    grace_period = '15s'
+    grace_period = '60s'
     method = 'get'
     path = '/healthz'
 
   [[http_service.checks]]
     interval = '1m0s'
     timeout = '10s'
-    grace_period = '20s'
+    grace_period = '90s'
     method = 'get'
     path = '/readyz'
 
