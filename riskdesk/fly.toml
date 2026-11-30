@@ -2,7 +2,7 @@
 #
 # Change `app` and `primary_region` for your own account, then:
 #   fly launch --no-deploy --copy-config          # one-time: create the app
-#   fly volumes create riskdesk_data --size 3     # one-time: persistent SQLite disk
+#   fly volumes create riskdesk_data --size 50    # one-time: persistent SQLite disk (grow later with `fly volumes extend`)
 #   deploy/set-fly-secrets.sh .env.production     # push secrets (see deploy/fly.md)
 #   fly deploy                                    # ship it
 

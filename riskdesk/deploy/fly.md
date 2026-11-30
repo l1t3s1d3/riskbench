@@ -41,10 +41,17 @@ them.
 ### 3. Create a persistent volume for SQLite
 
 ```sh
-fly volumes create riskdesk_data --size 3 --region <same region as fly.toml>
+fly volumes create riskdesk_data --size 50 --region <same region as fly.toml>
 ```
 
-- 3 GB is plenty; raise it later with `fly volumes extend`.
+- **Sizing:** 50 GB is a comfortable default. At ~1 KB compressed per finding
+  plus audit log, adjudications, and sync history, that comfortably holds
+  several million findings with years of history. Fly bills at $0.15 per
+  GB / month (so 50 GB ≈ $7.50 / month), and you can grow it later with
+  `fly volumes extend <id> --size <new-gb>` without downtime. Avoid
+  sizing below 20 GB — once you hit the cap, writes start failing and
+  the UI shuts you out. SQLite also keeps a write-ahead log (`.db-wal`)
+  that can briefly double disk use during heavy sync.
 - The name `riskdesk_data` must match `[[mounts]].source` in `fly.toml`.
 
 ### 4. Upload your secrets
