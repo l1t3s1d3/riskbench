@@ -192,6 +192,7 @@ function switchView(view) {
   [...$('tabs').children].forEach((t) => t.classList.toggle('is-active', t.dataset.view === view));
   ['findings', 'register', 'activity', 'compliance', 'exceptions', 'rules', 'sources', 'tickets', 'settings'].forEach((v) => { $(`view-${v}`).hidden = v !== view; });
   if (view === 'findings') clearFindingsBadge();
+  if (view === 'reports') loadReports();
   if (view === 'register') loadRegister();
   if (view === 'activity') loadActivity();
   if (view === 'compliance') loadCompliance();
@@ -1810,6 +1811,200 @@ function renderTrendChart(data) {
     ${xLabels}
     ${legend}
   </svg>`;
+}
+
+// ---------------------------------------------------------------- Reports
+
+async function loadReports() {
+  const win = $('repWindow');
+  const gran = $('repGran');
+  if (win && !win.dataset.wired) {
+    win.dataset.wired = '1';
+    gran.dataset.wired = '1';
+    win.onchange = loadReports;
+    gran.onchange = loadReports;
+  }
+  const days = parseInt((win && win.value) || '180', 10);
+  const g = (gran && gran.value) || 'week';
+
+  const backlog = $('repBacklogChart');
+  const disco = $('repDiscoveryChart');
+  const cat = $('repCategoryTable');
+  if (backlog) backlog.innerHTML = '<div class="spin">Loading…</div>';
+  if (disco) disco.innerHTML = '<div class="spin">Loading…</div>';
+  if (cat) cat.innerHTML = '<div class="spin">Loading…</div>';
+
+  try {
+    const [trends, discovery, categories] = await Promise.all([
+      api(`/api/reports/trends?days=${days}&granularity=${g}`),
+      api(`/api/reports/discovery?days=${days}&granularity=${g}`),
+      api('/api/reports/categories'),
+    ]);
+    if (backlog) backlog.innerHTML = renderBacklogChart(trends);
+    if (disco) disco.innerHTML = renderDiscoveryChart(discovery);
+    if (cat) cat.innerHTML = renderCategoryTable(categories);
+  } catch (e) {
+    const msg = `<div class="empty">${esc(e.message || String(e))}</div>`;
+    if (backlog) backlog.innerHTML = msg;
+    if (disco) disco.innerHTML = msg;
+    if (cat) cat.innerHTML = msg;
+  }
+}
+
+// Multi-line chart: total open, critical open, KEV open, undecided.
+function renderBacklogChart(data) {
+  const series = data.series || [];
+  if (!series.length) return '<div class="empty">No history in this window.</div>';
+
+  const W = 1120, H = 320, P_L = 48, P_R = 28, P_T = 24, P_B = 60;
+  const inner_w = W - P_L - P_R, inner_h = H - P_T - P_B;
+  const n = series.length;
+  const slot = inner_w / Math.max(1, n - 1);
+
+  const lines = [
+    { key: 'total_open', label: 'Total open', color: 'var(--notice)' },
+    { key: 'critical_open', label: 'Critical open', color: '#c0392b' },
+    { key: 'kev_open', label: 'KEV open', color: '#8e44ad' },
+    { key: 'undecided', label: 'Not accounted for (bucket 0)', color: 'var(--seal)' },
+    { key: 'critical_undecided', label: 'Critical + not accounted for', color: '#d35400', dashed: true },
+    { key: 'kev_undecided', label: 'KEV + not accounted for', color: '#2980b9', dashed: true },
+  ];
+
+  const maxY = Math.max(1, ...lines.flatMap((ln) => series.map((s) => s[ln.key] || 0)));
+  const yAt = (v) => P_T + inner_h - (v / maxY) * inner_h;
+  const xAt = (i) => P_L + (n === 1 ? inner_w / 2 : i * slot);
+
+  const paths = lines.map((ln) => {
+    const path = series.map((s, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(s[ln.key] || 0).toFixed(1)}`).join(' ');
+    const dash = ln.dashed ? ' stroke-dasharray="4 4"' : '';
+    return `<path d="${path}" fill="none" stroke="${ln.color}" stroke-width="1.75"${dash}/>`;
+  }).join('');
+
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+    const y = P_T + inner_h - f * inner_h;
+    const label = Math.round(f * maxY);
+    return `<line x1="${P_L}" x2="${W - P_R}" y1="${y}" y2="${y}" stroke="var(--rule-soft)"/>
+            <text x="${P_L - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="var(--slate)">${label}</text>`;
+  }).join('');
+
+  const everyNth = Math.max(1, Math.ceil(n / 10));
+  const xLabels = series.map((s, i) => {
+    if (i % everyNth !== 0 && i !== n - 1) return '';
+    return `<text x="${xAt(i).toFixed(1)}" y="${H - 36}" text-anchor="middle" font-size="10" fill="var(--slate)">${s.bucket_start.slice(0, 10)}</text>`;
+  }).join('');
+
+  const legend = lines.map((ln, i) => {
+    const x = P_L + (i % 3) * 260;
+    const y = H - 18 + Math.floor(i / 3) * 14;
+    return `<line x1="${x}" x2="${x + 18}" y1="${y}" y2="${y}" stroke="${ln.color}" stroke-width="2"${ln.dashed ? ' stroke-dasharray="4 4"' : ''}/>
+      <text x="${x + 24}" y="${y + 3}" font-size="11" fill="var(--ink)">${esc(ln.label)}</text>`;
+  }).join('');
+
+  const last = series[series.length - 1];
+  const summary = `<div style="margin-bottom:6px;font-size:12.5px;color:var(--slate)">
+    <strong>${last.total_open.toLocaleString()}</strong> open now ·
+    <strong>${last.critical_open.toLocaleString()}</strong> critical ·
+    <strong>${last.kev_open.toLocaleString()}</strong> KEV ·
+    <strong>${last.undecided.toLocaleString()}</strong> not accounted for.</div>`;
+
+  return summary + `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;max-height:380px" xmlns="http://www.w3.org/2000/svg">
+    ${yTicks}
+    ${paths}
+    ${xLabels}
+    ${legend}
+  </svg>`;
+}
+
+// Stacked bar chart: discovery-rate split by severity.
+function renderDiscoveryChart(data) {
+  const series = data.series || [];
+  if (!series.length) return '<div class="empty">Nothing discovered in this window.</div>';
+
+  const W = 1120, H = 260, P_L = 48, P_R = 28, P_T = 20, P_B = 54;
+  const inner_w = W - P_L - P_R, inner_h = H - P_T - P_B;
+  const n = series.length;
+  const slot = inner_w / n;
+  const bar_w = Math.max(2, slot * 0.72);
+  const maxY = Math.max(1, ...series.map((s) => s.total || 0));
+  const yAt = (v) => P_T + inner_h - (v / maxY) * inner_h;
+
+  const sevOrder = ['critical', 'high', 'medium', 'low', 'info'];
+  const sevColor = {
+    critical: '#c0392b', high: '#e67e22', medium: '#f1c40f',
+    low: '#27ae60', info: '#7f8c8d',
+  };
+
+  const bars = series.map((s, i) => {
+    const x = P_L + i * slot + (slot - bar_w) / 2;
+    let runningTop = P_T + inner_h;
+    const segs = sevOrder.map((sev) => {
+      const n2 = (s.by_severity || {})[sev] || 0;
+      if (!n2) return '';
+      const h = (n2 / maxY) * inner_h;
+      runningTop -= h;
+      return `<rect x="${x}" y="${runningTop}" width="${bar_w}" height="${h}" fill="${sevColor[sev]}" opacity="0.9">
+        <title>${s.bucket_start.slice(0, 10)}: ${n2} ${sev}</title></rect>`;
+    }).join('');
+    return segs;
+  }).join('');
+
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+    const y = P_T + inner_h - f * inner_h;
+    return `<line x1="${P_L}" x2="${W - P_R}" y1="${y}" y2="${y}" stroke="var(--rule-soft)"/>
+            <text x="${P_L - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="var(--slate)">${Math.round(f * maxY)}</text>`;
+  }).join('');
+
+  const everyNth = Math.max(1, Math.ceil(n / 10));
+  const xLabels = series.map((s, i) => {
+    if (i % everyNth !== 0 && i !== n - 1) return '';
+    const x = P_L + i * slot + slot / 2;
+    return `<text x="${x}" y="${H - 28}" text-anchor="middle" font-size="10" fill="var(--slate)">${s.bucket_start.slice(0, 10)}</text>`;
+  }).join('');
+
+  const legend = sevOrder.map((sev, i) => {
+    const x = P_L + i * 90;
+    return `<rect x="${x}" y="${H - 14}" width="10" height="10" fill="${sevColor[sev]}" opacity="0.9"/>
+      <text x="${x + 15}" y="${H - 5}" font-size="11" fill="var(--ink)">${esc(sev)}</text>`;
+  }).join('');
+
+  const summary = `<div style="margin-bottom:6px;font-size:12.5px;color:var(--slate)">
+    <strong>${data.totals.discovered.toLocaleString()}</strong> findings discovered since ${data.start.slice(0, 10)}.</div>`;
+
+  return summary + `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;max-height:300px" xmlns="http://www.w3.org/2000/svg">
+    ${yTicks}
+    ${bars}
+    ${xLabels}
+    ${legend}
+  </svg>`;
+}
+
+function renderCategoryTable(data) {
+  const rows = data.categories || [];
+  if (!rows.length) return '<div class="empty">No categories reported.</div>';
+  const sevCell = (s) => `
+    ${s.critical ? `<span style="color:#c0392b">${s.critical}C</span>` : ''}
+    ${s.high ? `<span style="color:#e67e22"> ${s.high}H</span>` : ''}
+    ${s.medium ? `<span style="color:#f1c40f"> ${s.medium}M</span>` : ''}
+    ${s.low ? `<span style="color:#27ae60"> ${s.low}L</span>` : ''}`;
+  const bucketCell = (b) => [0, 1, 2, 3, 4].map((n) => `<span class="tag" title="Bucket ${n}">B${n}: ${b[String(n)] || 0}</span>`).join(' ');
+  const body = rows.map((c) => `
+    <tr>
+      <td><b>${esc(c.category)}</b></td>
+      <td>${c.open.toLocaleString()}</td>
+      <td>${sevCell(c.by_severity)}</td>
+      <td>${c.kev}</td>
+      <td style="color:${c.overdue ? '#c0392b' : 'var(--ink)'}">${c.overdue}</td>
+      <td>${bucketCell(c.by_bucket)}</td>
+      <td>${c.mean_age_days.toFixed ? c.mean_age_days.toFixed(1) : c.mean_age_days}d</td>
+      <td style="font-size:11px">${(c.top_cves || []).slice(0, 3).map((x) => esc(x.cve)).join(', ')}</td>
+    </tr>`).join('');
+  return `<table class="lc-table">
+    <thead><tr>
+      <th>Category</th><th>Open</th><th>Severity mix</th><th>KEV</th>
+      <th>Overdue</th><th>Buckets</th><th>Mean age</th><th>Top CVEs</th>
+    </tr></thead>
+    <tbody>${body}</tbody>
+  </table>`;
 }
 
 // ---------------------------------------------------------------- remediated

@@ -16,6 +16,7 @@
   </div>
   <nav class="tabs" id="tabs">
     <button class="tab is-active" data-view="findings">Findings</button>
+    <button class="tab" data-view="reports">Reports</button>
     <button class="tab" data-view="register">Register</button>
     <button class="tab" data-view="activity">Activity</button>
     <button class="tab" data-view="exceptions">Exceptions</button>
@@ -122,6 +123,47 @@
 </main>
 
 <!-- ============================ REGISTER ============================ -->
+<main id="view-reports" class="view" hidden>
+  <section class="pane wide">
+    <div class="toolbar">
+      <div class="toolbar-left"><span class="count">Portfolio reports</span></div>
+      <div class="toolbar-right">
+        <label class="hint">Window:
+          <select id="repWindow" class="field">
+            <option value="90">Last 90 days</option>
+            <option value="180" selected>Last 180 days</option>
+            <option value="365">Last year</option>
+            <option value="730">Last 2 years</option>
+          </select>
+        </label>
+        <label class="hint">Granularity:
+          <select id="repGran" class="field">
+            <option value="week" selected>Week</option>
+            <option value="month">Month</option>
+          </select>
+        </label>
+        <a href="/api/reports/categories.csv" class="btn-ghost">Export categories CSV</a>
+      </div>
+    </div>
+
+    <div class="rail-block">
+      <div class="micro-label">Backlog &mdash; total open, critical, KEV, and "not accounted for" (bucket 0)</div>
+      <div id="repBacklogChart" class="pane">Loading…</div>
+    </div>
+
+    <div class="rail-block">
+      <div class="micro-label">Discovery date &mdash; findings opened per bucket</div>
+      <div id="repDiscoveryChart" class="pane">Loading…</div>
+    </div>
+
+    <div class="rail-block">
+      <div class="micro-label">Vulnerability categories &mdash; current snapshot</div>
+      <div id="repCategoryTable" class="pane">Loading…</div>
+    </div>
+  </section>
+</main>
+
+
 <main id="view-register" class="view" hidden>
   <section class="pane wide">
     <div class="toolbar">
