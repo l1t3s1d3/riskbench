@@ -86,3 +86,23 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 @app.get("/")
 def index():
     return FileResponse(STATIC / "index.html")
+
+
+@app.get("/healthz", include_in_schema=False)
+def healthz():
+    """Cheap liveness check for the platform health probe. No DB access."""
+    return {"ok": True}
+
+
+@app.get("/readyz", include_in_schema=False)
+def readyz():
+    """Readiness: round-trip a trivial SQL to confirm the DB is reachable."""
+    from sqlalchemy import text
+    from .db import SessionLocal
+    try:
+        db = SessionLocal()
+        db.execute(text("SELECT 1"))
+        db.close()
+        return {"ok": True}
+    except Exception as e:
+        return JSONResponse(status_code=503, content={"ok": False, "error": str(e)})

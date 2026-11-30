@@ -111,3 +111,15 @@ def test_meta(client):
     data = r.json()
     assert "dispositions" in data
     assert "severities" in data
+
+
+def test_healthz_is_cheap_and_passes(client):
+    r = client.get("/healthz")
+    assert r.status_code == 200
+    assert r.json() == {"ok": True}
+
+
+def test_readyz_round_trips_the_db(client):
+    r = client.get("/readyz")
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
