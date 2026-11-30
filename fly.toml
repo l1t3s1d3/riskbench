@@ -46,8 +46,10 @@ primary_region = "iad"                              # pick the region closest to
     soft_limit = 25
 
   # Platform liveness probe hits the cheap /healthz; readiness goes to /readyz.
+  # Grace periods are generous so startup (init_db + seed + scheduler) has room
+  # to finish on a cold boot before Fly starts failing the machine.
   [[http_service.checks]]
-    grace_period = "15s"
+    grace_period = "60s"
     interval = "30s"
     method = "get"
     path = "/healthz"
@@ -55,7 +57,7 @@ primary_region = "iad"                              # pick the region closest to
     type = "http"
 
   [[http_service.checks]]
-    grace_period = "20s"
+    grace_period = "90s"
     interval = "60s"
     method = "get"
     path = "/readyz"
@@ -70,4 +72,6 @@ primary_region = "iad"                              # pick the region closest to
   cpus = 1
 
 [processes]
-  app = "python -m app.cli serve"
+  # The Dockerfile's ENTRYPOINT is `python -m app.cli`, so this is just the
+  # subcommand; Fly concatenates ENTRYPOINT + this value as the full command.
+  app = "serve"
