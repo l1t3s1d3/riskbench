@@ -5,7 +5,9 @@
 # --- Secrets (never commit) -------------------------------------------------
 .env
 *.env.local
+.env.production
 riskdesk/.env
+riskdesk/.env.production
 devsecops-pipeline/.env
 
 # --- Python -----------------------------------------------------------------

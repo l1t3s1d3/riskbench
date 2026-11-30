@@ -138,7 +138,11 @@ def cmd_wiz_introspect(args):
 
 def cmd_serve(args):
     import uvicorn
-    uvicorn.run("app.main:app", host=args.host, port=args.port, reload=args.reload)
+    # RISKDESK_HOST / RISKDESK_PORT cover the container case where the
+    # command-line defaults would otherwise bind to 127.0.0.1.
+    host = args.host or os.getenv("RISKDESK_HOST", "127.0.0.1")
+    port = args.port or int(os.getenv("RISKDESK_PORT", "8080"))
+    uvicorn.run("app.main:app", host=host, port=port, reload=args.reload)
 
 
 def main(argv=None):
@@ -168,8 +172,10 @@ def main(argv=None):
     w.set_defaults(fn=cmd_wiz_introspect)
 
     v = sub.add_parser("serve")
-    v.add_argument("--host", default="127.0.0.1")
-    v.add_argument("--port", type=int, default=8080)
+    v.add_argument("--host", default=None,
+                   help="Bind address (default: $RISKDESK_HOST or 127.0.0.1)")
+    v.add_argument("--port", type=int, default=None,
+                   help="Bind port (default: $RISKDESK_PORT or 8080)")
     v.add_argument("--reload", action="store_true")
     v.set_defaults(fn=cmd_serve)
 

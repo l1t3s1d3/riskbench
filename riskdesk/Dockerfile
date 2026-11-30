@@ -13,7 +13,6 @@ RUN pip install --no-cache-dir -r requirements.txt && \
     pip install --no-cache-dir python-pptx
 
 COPY app/ app/
-COPY .env.example .env.example
 
 RUN mkdir -p /data && chown riskdesk:riskdesk /data
 
@@ -27,8 +26,8 @@ EXPOSE 8080
 
 USER riskdesk
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
-    CMD curl -f http://localhost:8080/api/meta || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s \
+    CMD curl -f http://localhost:8080/healthz || exit 1
 
 ENTRYPOINT ["python", "-m", "app.cli"]
 CMD ["serve"]
