@@ -498,6 +498,61 @@ def review_suggest(scope_type: str, scope_key: str, db=Depends(get_session)):
     return {"suggested": suggest_for_scope(db, scope_type, scope_key)}
 
 
+# --- portfolio reports ------------------------------------------------------
+
+@router.get("/reports/trends")
+def reports_trends(days: int = 180, granularity: str = "week",
+                   db=Depends(get_session)):
+    """Time series of discovery, backlog, critical, KEV, and "not accounted for"."""
+    from ..reports import portfolio_trends
+    return portfolio_trends(db, days=days, granularity=granularity)
+
+
+@router.get("/reports/categories")
+def reports_categories(db=Depends(get_session)):
+    """Per-category open counts, bucket mix, severity mix, aging, top CVEs."""
+    from ..reports import category_report
+    return category_report(db)
+
+
+@router.get("/reports/categories.csv")
+def reports_categories_csv(db=Depends(get_session)):
+    """Per-category breakdown as CSV for executive reporting."""
+    from ..reports import category_report
+    data = category_report(db)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["category", "open", "kev", "overdue",
+                "bucket_0", "bucket_1", "bucket_2", "bucket_3", "bucket_4",
+                "sev_critical", "sev_high", "sev_medium", "sev_low",
+                "mean_age_days", "max_age_days"])
+    for c in data["categories"]:
+        b = c["by_bucket"]
+        s = c["by_severity"]
+        w.writerow([
+            c["category"], c["open"], c["kev"], c["overdue"],
+            b.get("0", 0), b.get("1", 0), b.get("2", 0),
+            b.get("3", 0), b.get("4", 0),
+            s.get("critical", 0), s.get("high", 0),
+            s.get("medium", 0), s.get("low", 0),
+            c["mean_age_days"], c["max_age_days"],
+        ])
+    buf.seek(0)
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+    return StreamingResponse(
+        iter([buf.read()]), media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="category-report-{stamp}.csv"'},
+    )
+
+
+@router.get("/reports/discovery")
+def reports_discovery(days: int = 180, granularity: str = "week",
+                      db=Depends(get_session)):
+    """Discovery-rate series split by severity and source."""
+    from ..reports import discovery_rate
+    return discovery_rate(db, days=days, granularity=granularity)
+
+
 @router.post("/review/scope-promotion")
 def review_scope_promotion(body: dict = Body(...), db=Depends(get_session)):
     """Given a selection of finding IDs, suggest broader scopes the
