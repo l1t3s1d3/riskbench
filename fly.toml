@@ -1,77 +1,58 @@
-# Fly.io config for RiskDesk.
+# fly.toml app configuration file generated for riskbench on 2026-11-30T04:24:42Z
 #
-# Lives at the repo root so Fly's GitHub integration (`fly launch` run
-# from the repository root, as the "Launch on Fly" button does) finds
-# it and the matching root-level Dockerfile without any manual config.
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
 #
-# Change `app` and `primary_region` for your own account, then:
-#   fly launch --no-deploy --copy-config                   # one-time: create the app
-#   fly volumes create riskdesk_data --size 50             # one-time: persistent SQLite disk (grow later with `fly volumes extend`)
-#   riskdesk/deploy/set-fly-secrets.sh .env.production     # push secrets (see riskdesk/deploy/fly.md)
-#   fly deploy                                             # ship it
 
-app = "riskdesk"
-primary_region = "iad"                              # pick the region closest to you
+app = 'riskbench'
+primary_region = 'iad'
 
 [build]
-  dockerfile = "Dockerfile"
-  ignorefile = ".dockerignore"
+  dockerfile = 'Dockerfile'
+  ignorefile = '.dockerignore'
 
 [env]
-  # DB file lives on the attached volume so it survives deploys.
-  RISKDESK_DB_URL = "sqlite:////data/riskdesk.db"
-  RISKDESK_DATA_DIR = "/data"
-  RISKDESK_HOST = "0.0.0.0"
-  RISKDESK_PORT = "8080"
-  # Timezone makes log timestamps readable.
-  TZ = "UTC"
+  RISKDESK_DATA_DIR = '/data'
+  RISKDESK_DB_URL = 'sqlite:////data/riskdesk.db'
+  RISKDESK_HOST = '0.0.0.0'
+  RISKDESK_PORT = '8080'
+  TZ = 'UTC'
 
-# One persistent volume mounted at /data for the SQLite file. The name
-# must match the volume you created with `fly volumes create`.
+[processes]
+  app = 'python -m app.cli serve'
+
 [[mounts]]
-  source = "riskdesk_data"
-  destination = "/data"
+  source = 'riskdesk_data'
+  destination = '/data'
 
 [http_service]
   internal_port = 8080
   force_https = true
-  auto_stop_machines = "stop"
+  auto_stop_machines = 'stop'
   auto_start_machines = true
-  min_machines_running = 1                          # keep at 1 so scheduled syncs still fire
-  processes = ["app"]
+  min_machines_running = 1
+  processes = ['app']
 
   [http_service.concurrency]
-    type = "requests"
+    type = 'requests'
     hard_limit = 50
     soft_limit = 25
 
-  # Platform liveness probe hits the cheap /healthz; readiness goes to /readyz.
-  # Grace periods are generous so startup (init_db + seed + scheduler) has room
-  # to finish on a cold boot before Fly starts failing the machine.
   [[http_service.checks]]
-    grace_period = "60s"
-    interval = "30s"
-    method = "get"
-    path = "/healthz"
-    timeout = "5s"
-    type = "http"
+    interval = '30s'
+    timeout = '5s'
+    grace_period = '15s'
+    method = 'get'
+    path = '/healthz'
 
   [[http_service.checks]]
-    grace_period = "90s"
-    interval = "60s"
-    method = "get"
-    path = "/readyz"
-    timeout = "10s"
-    type = "http"
+    interval = '1m0s'
+    timeout = '10s'
+    grace_period = '20s'
+    method = 'get'
+    path = '/readyz'
 
 [[vm]]
-  size = "shared-cpu-1x"
-  memory = "512mb"
-  # Multiple machines + SQLite don't mix; keep this at one.
-  cpu_kind = "shared"
+  size = 'shared-cpu-1x'
+  memory = '512mb'
+  cpu_kind = 'shared'
   cpus = 1
-
-[processes]
-  # The Dockerfile's ENTRYPOINT is `python -m app.cli`, so this is just the
-  # subcommand; Fly concatenates ENTRYPOINT + this value as the full command.
-  app = "serve"
