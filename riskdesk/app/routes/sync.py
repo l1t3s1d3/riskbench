@@ -845,6 +845,18 @@ def get_sync_run(run_id: int, db=Depends(get_session)):
     if run is None:
         raise HTTPException(404, "No such sync run.")
     delta = run.delta or {}
+    # Uploads record `total_records` in delta up front so the client can
+    # compute a percentage while the background worker chews through the
+    # rows -- the child run's findings_upserted may be more accurate in
+    # mid-flight, but the queue row is what the client is polling.
+    total = delta.get("total_records")
+    child_run_id = delta.get("child_run_id")
+    processed = run.findings_upserted or 0
+    if child_run_id and run.status == "running":
+        child = db.get(SyncRun, child_run_id)
+        if child is not None:
+            processed = child.findings_upserted or 0
+    percent = round(100 * processed / total, 1) if total else None
     return {
         "id": run.id, "source": run.source, "status": run.status,
         "started_at": run.started_at.isoformat() if run.started_at else None,
@@ -853,6 +865,10 @@ def get_sync_run(run_id: int, db=Depends(get_session)):
         "new": run.findings_new, "closed": run.findings_closed,
         "error": run.error, "triggered_by": run.triggered_by,
         "new_by_severity": delta.get("new_by_severity", {}),
+        "total_records": total,
+        "processed_records": processed,
+        "percent_complete": percent,
+        "parse_errors": delta.get("parse_errors", 0),
     }
 
 

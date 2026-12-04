@@ -4424,21 +4424,61 @@ async function _submitTicket(findingIds) {
   };
 
   commitBtn.onclick = async () => {
-    resultEl.innerHTML = '<div class="spin">Importing…</div>';
+    resultEl.innerHTML = '<div class="spin">Parsing &amp; queueing…</div>';
+    let queued;
     try {
-      const r = await build('commit');
-      resultEl.innerHTML = `<div><b>Import complete.</b>
-        ${r.findings} rows processed, <b>${r.new} new</b>, ${r.assets} assets.
-        ${r.parse_errors && r.parse_errors.length
-          ? `<span class="hint">· ${r.parse_errors.length} rows skipped</span>` : ''}
-      </div>`;
-      toast(`Imported ${r.new} new findings`);
-      input.value = '';
-      refresh();
-      if (typeof loadSources === 'function') loadSources();
+      queued = await build('commit');
     } catch (e) {
       resultEl.innerHTML = `<div class="hint" style="color:var(--seal)">${esc(e.message)}</div>`;
+      return;
     }
+    // The upload now runs in a background thread; poll the sync-run row
+    // until it reaches a terminal state so the UI can show live progress.
+    const runId = queued.run_id;
+    const total = queued.total_records || 0;
+    input.value = '';
+    refresh();
+
+    const renderProgress = (r) => {
+      const pct = r.percent_complete !== null && r.percent_complete !== undefined
+        ? r.percent_complete : 0;
+      const bar = `<div style="background:var(--rule-soft);border-radius:4px;overflow:hidden;height:8px;margin:6px 0">
+        <div style="background:var(--seal);height:100%;width:${Math.min(100, pct)}%;transition:width 0.3s"></div></div>`;
+      const status = r.status === 'ok' ? 'Import complete'
+        : r.status === 'error' ? 'Import failed'
+        : r.status === 'queued' ? 'Queued…'
+        : 'Importing…';
+      const detail = r.status === 'error' ? `<span style="color:var(--seal)">${esc(r.error || 'unknown error')}</span>`
+        : r.status === 'ok' ? `<b>${(r.new || 0).toLocaleString()} new</b> of ${(r.findings || 0).toLocaleString()} rows (${(r.assets || 0).toLocaleString()} assets)`
+        : `${(r.processed_records || 0).toLocaleString()} / ${(r.total_records || total).toLocaleString()} rows (${pct}%)`;
+      resultEl.innerHTML = `<div><b>${esc(status)}</b> — run #${r.id}${r.parse_errors ? ` · <span class="hint">${r.parse_errors} parse errors</span>` : ''}</div>
+        ${bar}
+        <div>${detail}</div>`;
+    };
+
+    renderProgress({ id: runId, status: 'queued', total_records: total,
+                     processed_records: 0, percent_complete: 0,
+                     parse_errors: queued.parse_error_count || 0 });
+
+    const poll = async () => {
+      try {
+        const r = await api(`/api/sync/runs/${runId}`);
+        renderProgress(r);
+        if (r.status === 'ok') {
+          toast(`Imported ${r.new} new findings`);
+          if (typeof loadSources === 'function') loadSources();
+          return;
+        }
+        if (r.status === 'error') {
+          toast('Import failed', true);
+          return;
+        }
+        setTimeout(poll, 2000);
+      } catch (e) {
+        resultEl.innerHTML = `<div class="hint" style="color:var(--seal)">Lost contact with the sync run: ${esc(e.message)}</div>`;
+      }
+    };
+    setTimeout(poll, 1000);
   };
 })();
 

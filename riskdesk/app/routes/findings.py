@@ -214,11 +214,23 @@ async def upload_commit(
     request: Request,
     file: UploadFile = File(...),
     source: str = "manual",
+    wait: bool = False,
     db=Depends(get_session),
 ):
-    """Parse and import. Routes through run_sync_from_records so dedup on
-    (source, source_finding_id) is the same as any connector sync."""
+    """Parse and import in the background.
+
+    Large uploads (thousands of rows) take longer than Fly's edge
+    timeout, so the request only parses and queues: returns a 202 with
+    a SyncRun id the client can poll at GET /api/sync/runs/{id}. The
+    actual upsert runs in a background thread. Dedup is identical to
+    a connector sync -- (source, source_finding_id) upsert plus the
+    import-rules hook on completion.
+    """
+    import threading
     from fastapi import HTTPException
+    from fastapi.responses import JSONResponse
+    from sqlalchemy import select
+    from ..models import SyncRun
     from ..sync import run_sync_from_records
     from ..upload import parse_upload
     actor = current_user(request)
@@ -228,9 +240,92 @@ async def upload_commit(
         raise HTTPException(422, {"message": "Upload failed to parse.", "errors": errors[:20]})
     if not records:
         raise HTTPException(422, "Upload has no data rows.")
-    result = run_sync_from_records(db, source, records, actor=actor)
-    result["parse_errors"] = errors
-    return result
+
+    # Create the SyncRun up front so the client gets an id immediately.
+    # Record total_records in `delta` so the progress endpoint can compute
+    # a percentage as the background thread upserts rows.
+    run = SyncRun(source=source, triggered_by=actor, status="running",
+                  delta={"total_records": len(records),
+                          "parse_errors": len(errors)})
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    run_id = run.id
+
+    def _worker():
+        # Separate thread, separate session. run_sync_from_records creates
+        # its own SyncRun; we mark ours done once it returns and forward
+        # the real counts so the client's polling sees a single result.
+        import datetime as _dt
+        import logging
+        from ..db import SessionLocal
+
+        def _finalize(**updates):
+            s = SessionLocal()
+            try:
+                row = s.get(SyncRun, run_id)
+                if row is None:
+                    return
+                merged = dict(row.delta or {})
+                merged.update(updates.pop("delta_extra", {}))
+                row.delta = merged
+                row.finished_at = _dt.datetime.now(_dt.timezone.utc)
+                for k, v in updates.items():
+                    setattr(row, k, v)
+                s.commit()
+            finally:
+                s.close()
+
+        try:
+            result = run_sync_from_records(None, source, records, actor=actor)
+            _finalize(
+                status="ok",
+                assets_upserted=result.get("assets", 0),
+                findings_upserted=result.get("findings", 0),
+                findings_new=result.get("new", 0),
+                findings_closed=result.get("closed", 0),
+                delta_extra={"child_run_id": result.get("run_id"),
+                             "new_by_severity": result.get("new_by_severity", {})},
+            )
+        except Exception as e:
+            logging.exception("Upload background worker failed")
+            _finalize(status="error", error=f"{type(e).__name__}: {e}")
+
+    # `wait=1` drives the upload synchronously -- used by tests and by
+    # callers (CLI scripts, CI jobs) that want a single-shot response.
+    # Fine for a few hundred rows; use the default async path for big
+    # imports so Fly's edge timeout never cuts the request.
+    if wait:
+        _worker()
+        db.expire_all()
+        completed = db.get(SyncRun, run_id)
+        delta = completed.delta or {}
+        return {
+            "run_id": run_id, "source": source, "status": completed.status,
+            "assets": completed.assets_upserted,
+            "findings": completed.findings_upserted,
+            "new": completed.findings_new,
+            "closed": completed.findings_closed,
+            "reopened": 0,
+            "new_by_severity": delta.get("new_by_severity", {}),
+            "error": completed.error,
+            "parse_errors": errors,
+        }
+
+    threading.Thread(target=_worker, name=f"upload-{run_id}", daemon=True).start()
+
+    return JSONResponse(
+        status_code=202,
+        content={
+            "run_id": run_id,
+            "source": source,
+            "status": "queued",
+            "total_records": len(records),
+            "parse_errors": errors[:50],
+            "parse_error_count": len(errors),
+            "poll_url": f"/api/sync/runs/{run_id}",
+        },
+    )
 
 
 @router.post("/findings/import-historical")

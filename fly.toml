@@ -64,7 +64,12 @@ primary_region = 'iad'
     path = '/readyz'
 
 [[vm]]
-  size = 'shared-cpu-1x'
-  memory = '512mb'
+  # shared-cpu-2x / 1GB handles a 5-10k row upload comfortably with
+  # headroom for the SQLite cache + gzip workers on the Compressed JSON
+  # columns. Bump to shared-cpu-4x / 2GB if you routinely upload 50k+
+  # rows at a time. Multiple machines + SQLite don't mix; keep this at
+  # one machine (min_machines_running = 1 above).
+  size = 'shared-cpu-2x'
+  memory = '1gb'
   cpu_kind = 'shared'
-  cpus = 1
+  cpus = 2
