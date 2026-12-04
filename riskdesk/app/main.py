@@ -68,6 +68,24 @@ def _policy_error(_request, exc: adj_service.PolicyError):
     return JSONResponse(status_code=422, content={"problems": exc.problems})
 
 
+@app.exception_handler(Exception)
+def _unhandled(_request, exc: Exception):
+    """Return any unhandled exception as a JSON body so the SPA can display
+    it, and log the full traceback server-side for `fly logs` to pick up.
+    Without this, Starlette falls back to a plaintext "Internal Server
+    Error" body which breaks every `res.json()` call in the frontend."""
+    import traceback
+    logging.error("Unhandled exception on %s: %s\n%s",
+                  _request.url.path, exc, traceback.format_exc())
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": f"{type(exc).__name__}: {exc}",
+            "path": str(_request.url.path),
+        },
+    )
+
+
 # --- routers ----------------------------------------------------------------
 
 app.include_router(findings.router)
