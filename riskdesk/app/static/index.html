@@ -326,6 +326,24 @@
     </div>
     <div id="rulesList" class="rows" style="margin-top:8px"></div>
     <div id="rulePreview" style="padding:0 18px 30px"></div>
+
+    <div class="toolbar" style="margin-top:20px">
+      <div class="toolbar-left"><span class="count">Import rules</span></div>
+      <div class="toolbar-right">
+        <button id="newImportRule" class="btn">New import rule</button>
+        <button id="applyImportRules" class="btn-ghost">Apply to open findings</button>
+      </div>
+    </div>
+    <div class="hint" style="padding:12px 18px 0;max-width:820px">
+      Rules evaluated at import time (after every sync and every file upload)
+      against open findings with no decision yet. First matching rule wins.
+      Example: the default rule tags OS / dependency / container findings
+      newer than 60 days as <b>routine fix</b> with a 30-day review reminder
+      so routine patching work stays out of the adjudication queue.
+    </div>
+    <div id="importRulesList" class="rows" style="margin-top:8px"></div>
+    <div id="importRuleForm" style="padding:0 18px 30px" hidden></div>
+    <div id="importRulePreview" style="padding:0 18px 30px"></div>
   </section>
 </main>
 

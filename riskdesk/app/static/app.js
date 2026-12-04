@@ -2332,6 +2332,238 @@ async function loadRules() {
   $('newRule').onclick = () => openRuleForm();
   $('previewRules').onclick = previewAllRules;
   $('runRules').onclick = runRulesNow;
+
+  loadImportRules();
+}
+
+
+// ---------------------------------------------------------------- Import rules
+
+const IMPORT_RULE_FIELDS = (
+  'name,description,enabled,priority,categories,severities,sources,' +
+  'max_age_days,kev_only,component_key_prefix,disposition,review_days,' +
+  'expires_days,justification,assigned_to'
+).split(',');
+
+async function loadImportRules() {
+  const data = await api('/api/rules/import');
+  const rules = data.rules || [];
+  const el = $('importRulesList');
+  $('importRulePreview').innerHTML = '';
+  if (!rules.length) {
+    el.innerHTML = `<div class="empty"><b>No import rules yet.</b>
+      The default rule should be seeded on first boot; create one to
+      auto-apply dispositions to findings as they arrive.</div>`;
+  } else {
+    el.innerHTML = rules.map(importRuleRow).join('');
+    el.onclick = (e) => {
+      const del = e.target.closest('[data-import-del]');
+      if (del) { deleteImportRule(Number(del.dataset.importDel)); return; }
+      const tog = e.target.closest('[data-import-toggle]');
+      if (tog) { toggleImportRule(Number(tog.dataset.importToggle)); return; }
+      const prev = e.target.closest('[data-import-prev]');
+      if (prev) { previewImportRule(Number(prev.dataset.importPrev)); return; }
+      const row = e.target.closest('.row[data-import-rule]');
+      if (row) editImportRule(Number(row.dataset.importRule), rules);
+    };
+  }
+
+  $('newImportRule').onclick = () => openImportRuleForm();
+  $('applyImportRules').onclick = runImportRulesNow;
+}
+
+function importRuleRow(r) {
+  const match = [];
+  if ((r.categories || []).length) match.push(`category: ${r.categories.join(', ')}`);
+  if ((r.severities || []).length) match.push(`severity: ${r.severities.join(', ')}`);
+  if ((r.sources || []).length) match.push(`source: ${r.sources.join(', ')}`);
+  if (r.max_age_days !== null && r.max_age_days !== undefined)
+    match.push(`age ≤ ${r.max_age_days}d`);
+  if (r.kev_only) match.push('KEV only');
+  if (r.component_key_prefix) match.push(`component: ${r.component_key_prefix}`);
+
+  const action = [DISP_SHORT[r.disposition] || r.disposition];
+  if (r.review_days) action.push(`review in ${r.review_days}d`);
+  if (r.expires_days) action.push(`expires in ${r.expires_days}d`);
+  if (r.assigned_to) action.push(`→ ${r.assigned_to}`);
+
+  return `<div class="row" data-import-rule="${r.id}" style="grid-template-columns:30px 50px 1fr 220px 120px 150px">
+    <div class="edge ${r.enabled ? 'sev-high' : 'sev-low'}"></div>
+    <div class="mono" style="font-size:12px;color:var(--slate-soft)">#${r.priority}</div>
+    <div class="row-main">
+      <div class="row-id">${esc(r.name)}</div>
+      <div class="row-title">${esc(r.description || '')}</div>
+      <div class="row-meta">
+        ${match.map((c) => `<span>${esc(c)}</span>`).join('') ||
+          '<span>matches every finding</span>'}
+      </div>
+    </div>
+    <div class="row-asset">${action.map((a) => esc(a)).join(' · ')}
+      <small>applied ${r.applied_count || 0}&times;</small>
+    </div>
+    <div class="row-state">
+      <span class="tag ${r.enabled ? 'tag-decided' : 'tag-muted'}">${r.enabled ? 'active' : 'disabled'}</span>
+    </div>
+    <div style="display:flex;gap:6px;align-items:start;flex-wrap:wrap">
+      <button class="btn-ghost" data-import-prev="${r.id}" style="font-size:11px">Preview</button>
+      <button class="btn-ghost" data-import-toggle="${r.id}" style="font-size:11px">${r.enabled ? 'Disable' : 'Enable'}</button>
+      <button class="btn-ghost" data-import-del="${r.id}" style="font-size:11px;color:var(--seal)">Delete</button>
+    </div>
+  </div>`;
+}
+
+async function toggleImportRule(id) {
+  const data = await api('/api/rules/import');
+  const rule = (data.rules || []).find((x) => x.id === id);
+  if (!rule) return;
+  await api(`/api/rules/import/${id}`, {
+    method: 'PUT', body: JSON.stringify({ enabled: !rule.enabled }),
+  });
+  toast(rule.enabled ? 'Rule disabled' : 'Rule enabled');
+  loadImportRules();
+}
+
+async function deleteImportRule(id) {
+  if (!confirm('Delete this import rule?')) return;
+  await api(`/api/rules/import/${id}`, { method: 'DELETE' });
+  toast('Rule deleted');
+  loadImportRules();
+}
+
+async function editImportRule(id, rules) {
+  const rule = rules.find((r) => r.id === id);
+  if (rule) openImportRuleForm(rule);
+}
+
+async function previewImportRule(id) {
+  const el = $('importRulePreview');
+  el.innerHTML = '<div class="spin">Previewing…</div>';
+  try {
+    const r = await api(`/api/rules/import/${id}/preview`, { method: 'POST' });
+    const sample = (r.sample || []).map((s) =>
+      `<li>#${s.finding_id} <span class="hint">${esc(s.severity)} · ${esc(s.category)} · ${esc(s.source)}</span></li>`
+    ).join('');
+    el.innerHTML = `<div class="rail-block">
+      <div class="micro-label">Preview (dry run)</div>
+      <div><b>${r.match_count.toLocaleString()}</b> open finding${r.match_count === 1 ? '' : 's'} would be tagged by this rule right now.</div>
+      ${sample ? `<ul style="margin:8px 0 0 18px;font-size:12px">${sample}</ul>` : ''}
+    </div>`;
+  } catch (e) {
+    el.innerHTML = `<div class="hint" style="color:var(--seal)">${esc(e.message)}</div>`;
+  }
+}
+
+async function runImportRulesNow() {
+  if (!confirm('Run every enabled import rule against open findings now?')) return;
+  try {
+    const r = await api('/api/rules/import/apply', { method: 'POST' });
+    toast(`${r.applied} findings tagged`);
+    loadImportRules();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function openImportRuleForm(existing) {
+  const el = $('importRuleForm');
+  el.hidden = false;
+  const r = existing || {};
+  const checkbox = (name, checked) =>
+    `<label class="hint"><input type="checkbox" name="${name}" ${checked ? 'checked' : ''}> ${name.replace(/_/g, ' ')}</label>`;
+  const multi = (name, opts, selected) => {
+    const sel = new Set(selected || []);
+    return `<select name="${name}" multiple size="${Math.min(opts.length, 5)}" style="min-width:160px">
+      ${opts.map((o) => `<option value="${o}" ${sel.has(o) ? 'selected' : ''}>${o}</option>`).join('')}
+    </select>`;
+  };
+  const dispositions = (state.meta?.dispositions || [])
+    .filter((d) => !d.is_risk_decision)
+    .map((d) => `<option value="${d.value}" ${r.disposition === d.value ? 'selected' : ''}>${esc(d.label)}</option>`).join('');
+  el.innerHTML = `<div class="rail-block">
+    <div class="micro-label">${existing ? 'Edit import rule' : 'New import rule'}</div>
+    <form id="importRuleFormEl" style="display:grid;grid-template-columns:1fr 1fr;gap:12px;max-width:900px">
+      <label>Name<br><input class="field" name="name" value="${esc(r.name || '')}" required></label>
+      <label>Priority<br><input class="field" type="number" name="priority" value="${r.priority ?? 100}"></label>
+      <label style="grid-column:span 2">Description<br>
+        <input class="field" name="description" value="${esc(r.description || '')}"></label>
+
+      <div><div class="micro-label">Match: categories</div>
+        ${multi('categories', (state.meta?.categories || []), r.categories)}</div>
+      <div><div class="micro-label">Match: severities</div>
+        ${multi('severities', (state.meta?.severities || []), r.severities)}</div>
+
+      <label>Max age (days)<br>
+        <input class="field" type="number" name="max_age_days" value="${r.max_age_days ?? ''}" placeholder="no limit"></label>
+      <label>Component key prefix<br>
+        <input class="field" name="component_key_prefix" value="${esc(r.component_key_prefix || '')}" placeholder="pkg:npm/"></label>
+
+      ${checkbox('kev_only', r.kev_only)}
+      ${checkbox('enabled', r.enabled !== false)}
+
+      <label>Action: disposition<br>
+        <select class="field" name="disposition" required>
+          <option value="">(choose)</option>${dispositions}
+        </select></label>
+      <label>Assign to (optional)<br>
+        <input class="field" name="assigned_to" value="${esc(r.assigned_to || '')}"></label>
+
+      <label>Review in (days)<br>
+        <input class="field" type="number" name="review_days" value="${r.review_days ?? ''}" placeholder="none"></label>
+      <label>Expires in (days)<br>
+        <input class="field" type="number" name="expires_days" value="${r.expires_days ?? ''}" placeholder="none"></label>
+
+      <label style="grid-column:span 2">Justification (seeded onto each auto-created decision)<br>
+        <textarea class="field" name="justification" rows="2">${esc(r.justification || '')}</textarea></label>
+
+      <div style="grid-column:span 2;display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="btn-ghost" id="cancelImportRule">Cancel</button>
+        <button type="submit" class="btn btn-seal">${existing ? 'Save' : 'Create rule'}</button>
+      </div>
+    </form>
+  </div>`;
+
+  $('cancelImportRule').onclick = () => { el.hidden = true; el.innerHTML = ''; };
+  $('importRuleFormEl').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    const body = {};
+    for (const key of IMPORT_RULE_FIELDS) {
+      const vals = fd.getAll(key);
+      if (key === 'kev_only' || key === 'enabled') {
+        body[key] = vals.length > 0;    // checkbox present means checked
+        continue;
+      }
+      if (key === 'categories' || key === 'severities' || key === 'sources') {
+        body[key] = vals;
+        continue;
+      }
+      const v = vals[0];
+      if (v === undefined || v === '') {
+        if (['max_age_days', 'review_days', 'expires_days'].includes(key)) {
+          body[key] = null;
+        }
+        continue;
+      }
+      if (['priority', 'max_age_days', 'review_days', 'expires_days'].includes(key)) {
+        body[key] = Number(v);
+      } else {
+        body[key] = v;
+      }
+    }
+    try {
+      if (existing) {
+        await api(`/api/rules/import/${existing.id}`, { method: 'PUT', body: JSON.stringify(body) });
+        toast('Rule updated');
+      } else {
+        await api('/api/rules/import', { method: 'POST', body: JSON.stringify(body) });
+        toast('Rule created');
+      }
+      el.hidden = true; el.innerHTML = '';
+      loadImportRules();
+    } catch (e) {
+      toast(e.message, true);
+    }
+  };
 }
 
 function ruleRow(r) {
