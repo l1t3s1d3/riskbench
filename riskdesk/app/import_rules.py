@@ -49,6 +49,8 @@ def _match(rule: ImportRule, f: Finding, vuln: Vuln, now: dt.datetime) -> bool:
         return False
     if rule.kev_only and not (vuln and vuln.kev):
         return False
+    if rule.internet_facing_only and not (f.asset and f.asset.internet_facing):
+        return False
     if rule.component_key_prefix:
         if not (f.component_key and f.component_key.startswith(rule.component_key_prefix)):
             return False
@@ -194,9 +196,38 @@ def preview(db, rule: ImportRule, now: dt.datetime | None = None,
 # ---------- defaults ----------------------------------------------------------
 
 def _default_rules() -> list[dict]:
-    """Rules seeded on first boot so a fresh install has sensible defaults.
-    Users can edit or disable them from the admin API."""
+    """Rules seeded on first boot (and additively on later upgrades) so a
+    fresh install has sensible defaults. Users can edit or disable them
+    from the admin UI -- the seeded `name` is the key we check against,
+    so once a rule is customised its default copy won't be re-added."""
     return [
+        # Public-facing KEVs are the highest-urgency bucket: an exploited
+        # vulnerability reachable from the internet should go straight to
+        # "fix immediately" with a short review window so SecOps sees it
+        # before anything else. Priority 10 ensures this wins over the
+        # routine-fix rule when both would otherwise match.
+        {
+            "name": "Public-facing KEV → fix immediately",
+            "description": (
+                "A vulnerability on CISA's Known Exploited Vulnerabilities "
+                "list AND on an internet-facing asset. These are the ones "
+                "attackers actually use first; the finding is routed to "
+                "immediate-fix rather than the routine patching cadence."
+            ),
+            "enabled": True,
+            "priority": 10,
+            "kev_only": True,
+            "internet_facing_only": True,
+            "disposition": Disposition.FIX_IMMEDIATELY.value,
+            "review_days": 7,
+            "expires_days": 14,
+            "justification": (
+                "Internet-facing KEV auto-tagged for immediate remediation. "
+                "If this cannot be patched inside the SLA, replace this "
+                "decision with an explicit accept_risk + compensating "
+                "controls."
+            ),
+        },
         {
             "name": "OS and 3rd-party patches inside 60 days → routine fix",
             "description": (
@@ -223,12 +254,15 @@ def _default_rules() -> list[dict]:
 
 
 def seed_defaults(db) -> int:
-    """Seed default rules on first boot if none exist yet."""
-    existing = db.execute(select(ImportRule.id)).scalars().first()
-    if existing is not None:
-        return 0
+    """Seed default rules additively: on first boot every default goes in;
+    on later upgrades only rules whose `name` isn't already present are
+    added, so a customised rule keeps its edits and a new default (like
+    the KEV one) can ship without disturbing them."""
+    existing = {name for name, in db.execute(select(ImportRule.name)).all()}
     created = 0
     for row in _default_rules():
+        if row["name"] in existing:
+            continue
         db.add(ImportRule(created_by="system", **row))
         created += 1
     if created:

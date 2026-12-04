@@ -2341,8 +2341,8 @@ async function loadRules() {
 
 const IMPORT_RULE_FIELDS = (
   'name,description,enabled,priority,categories,severities,sources,' +
-  'max_age_days,kev_only,component_key_prefix,disposition,review_days,' +
-  'expires_days,justification,assigned_to'
+  'max_age_days,kev_only,internet_facing_only,component_key_prefix,' +
+  'disposition,review_days,expires_days,justification,assigned_to'
 ).split(',');
 
 async function loadImportRules() {
@@ -2380,6 +2380,7 @@ function importRuleRow(r) {
   if (r.max_age_days !== null && r.max_age_days !== undefined)
     match.push(`age ≤ ${r.max_age_days}d`);
   if (r.kev_only) match.push('KEV only');
+  if (r.internet_facing_only) match.push('internet-facing only');
   if (r.component_key_prefix) match.push(`component: ${r.component_key_prefix}`);
 
   const action = [DISP_SHORT[r.disposition] || r.disposition];
@@ -2498,6 +2499,7 @@ function openImportRuleForm(existing) {
         <input class="field" name="component_key_prefix" value="${esc(r.component_key_prefix || '')}" placeholder="pkg:npm/"></label>
 
       ${checkbox('kev_only', r.kev_only)}
+      ${checkbox('internet_facing_only', r.internet_facing_only)}
       ${checkbox('enabled', r.enabled !== false)}
 
       <label>Action: disposition<br>

@@ -125,6 +125,83 @@ def test_seed_defaults_once(db):
     assert seed_defaults(db) == 0  # second call is a no-op
 
 
+def test_default_rules_include_kev_and_routine(db):
+    """The seeded defaults must carry both the Public-facing KEV →
+    fix_immediately rule AND the OS/3rd-party → routine_fix rule, with
+    the KEV one at a higher priority (lower number) so it wins."""
+    seed_defaults(db)
+    rules = db.execute(select(ImportRule)).scalars().all()
+    by_name = {r.name: r for r in rules}
+    kev = next((r for r in rules if "KEV" in r.name), None)
+    routine = next((r for r in rules if "routine" in r.name.lower()), None)
+    assert kev is not None
+    assert routine is not None
+    assert kev.kev_only is True
+    assert kev.internet_facing_only is True
+    assert kev.disposition == Disposition.FIX_IMMEDIATELY.value
+    assert kev.priority < routine.priority
+
+
+def test_internet_facing_only_filter(db):
+    """Only findings whose asset.internet_facing is True should match."""
+    from app.models import Asset
+    # Internet-facing host with a KEV
+    public = Asset(source="falcon", source_asset_id="pub", name="pub",
+                   asset_type="server", internet_facing=True)
+    private = Asset(source="falcon", source_asset_id="priv", name="priv",
+                    asset_type="server", internet_facing=False)
+    db.add_all([public, private])
+    db.flush()
+    vuln_a = Vuln(canonical_id="CVE-PUB", severity="critical", kev=True)
+    vuln_b = Vuln(canonical_id="CVE-PRIV", severity="critical", kev=True)
+    db.add_all([vuln_a, vuln_b])
+    db.flush()
+    pub_f = Finding(source="falcon", source_finding_id="pf1",
+                    asset_id=public.id, vuln_id=vuln_a.id,
+                    category="os_vuln", status="open", severity="critical",
+                    first_detected=NOW - dt.timedelta(days=1))
+    priv_f = Finding(source="falcon", source_finding_id="pf2",
+                     asset_id=private.id, vuln_id=vuln_b.id,
+                     category="os_vuln", status="open", severity="critical",
+                     first_detected=NOW - dt.timedelta(days=1))
+    db.add_all([pub_f, priv_f])
+    db.add(_rule(kev_only=True, internet_facing_only=True,
+                 disposition=Disposition.FIX_IMMEDIATELY.value, priority=10))
+    db.commit()
+
+    result = apply_rules(db)
+    assert result["applied"] == 1
+    adj = db.execute(select(Adjudication)).scalars().one()
+    assert adj.scope_key == str(pub_f.id)
+    assert adj.disposition == Disposition.FIX_IMMEDIATELY.value
+
+
+def test_higher_priority_kev_rule_wins_over_routine(db):
+    """When both the KEV-immediate rule and the routine-fix rule would
+    match (internet-facing KEV inside the 60-day window), priority
+    should route the finding to FIX_IMMEDIATELY, not routine_fix."""
+    from app.models import Asset
+    asset = Asset(source="falcon", source_asset_id="pub", name="pub",
+                  asset_type="server", internet_facing=True)
+    db.add(asset)
+    vuln = Vuln(canonical_id="CVE-BOTH", severity="critical", kev=True)
+    db.add(vuln)
+    db.flush()
+    f = Finding(source="falcon", source_finding_id="both",
+                asset_id=asset.id, vuln_id=vuln.id,
+                category="os_vuln", status="open", severity="critical",
+                first_detected=NOW - dt.timedelta(days=1))
+    db.add(f)
+    db.commit()
+    seed_defaults(db)
+
+    result = apply_rules(db)
+    assert result["applied"] == 1
+    adj = db.execute(select(Adjudication).where(
+        Adjudication.scope_key == str(f.id))).scalars().one()
+    assert adj.disposition == Disposition.FIX_IMMEDIATELY.value
+
+
 def test_sync_runs_rules(db, seed_data):
     """The sync completion path should apply any seeded rules against
     findings that were present before the rule existed."""
