@@ -332,6 +332,7 @@ class ImportRule(Base):
     sources = Column(JSON, default=list)
     max_age_days = Column(Integer, nullable=True)
     kev_only = Column(Boolean, default=False, nullable=False)
+    internet_facing_only = Column(Boolean, default=False, nullable=False)
     component_key_prefix = Column(String(256))
 
     # Action.

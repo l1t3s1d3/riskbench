@@ -411,7 +411,7 @@ from ..models import ImportRule  # noqa: E402
 _RULE_FIELDS = (
     "name", "description", "enabled", "priority",
     "categories", "severities", "sources",
-    "max_age_days", "kev_only", "component_key_prefix",
+    "max_age_days", "kev_only", "internet_facing_only", "component_key_prefix",
     "disposition", "review_days", "expires_days",
     "justification", "assigned_to",
 )
@@ -429,6 +429,7 @@ def _rule_dict(r: ImportRule) -> dict:
         "sources": r.sources or [],
         "max_age_days": r.max_age_days,
         "kev_only": bool(r.kev_only),
+        "internet_facing_only": bool(r.internet_facing_only),
         "component_key_prefix": r.component_key_prefix,
         "disposition": r.disposition,
         "review_days": r.review_days,

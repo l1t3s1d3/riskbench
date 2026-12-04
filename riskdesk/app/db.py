@@ -27,6 +27,13 @@ def _sqlite_pragmas(dbapi_conn, _rec):
         cur.execute("PRAGMA journal_mode=WAL")      # concurrent reads during sync
         cur.execute("PRAGMA synchronous=NORMAL")
         cur.execute("PRAGMA foreign_keys=ON")
+        # Bigger page cache + in-memory temp tables make bulk upserts
+        # several times faster on a networked volume. -65536 = 64 MiB
+        # (negative values are KiB). Safe on 512 MB machines, generous
+        # on the 1 GB Fly instance.
+        cur.execute("PRAGMA cache_size=-65536")
+        cur.execute("PRAGMA temp_store=MEMORY")
+        cur.execute("PRAGMA mmap_size=268435456")   # 256 MiB mmap for reads
         cur.close()
 
 

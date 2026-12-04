@@ -72,7 +72,7 @@ def test_commit_imports_and_dedupes(client, db):
         "CVE-UP-02,upload-host,medium,open\n"
     ).encode("utf-8")
     files = {"file": ("vulns.csv", body, "text/csv")}
-    r = client.post("/api/upload/commit?source=manual", files=files)
+    r = client.post("/api/upload/commit?wait=1&source=manual", files=files)
     assert r.status_code == 200
     data = r.json()
     assert data["findings"] == 2
@@ -84,7 +84,7 @@ def test_commit_imports_and_dedupes(client, db):
         "upload:manual:CVE-UP-02:upload-host",
     }
     # Re-upload the same file: no new findings.
-    r2 = client.post("/api/upload/commit?source=manual",
+    r2 = client.post("/api/upload/commit?wait=1&source=manual",
                      files={"file": ("vulns.csv", body, "text/csv")})
     assert r2.status_code == 200
     assert r2.json()["new"] == 0
@@ -308,7 +308,7 @@ def test_parse_upload_dispatches_to_xml():
 
 
 def test_commit_imports_xml(client, db):
-    r = client.post("/api/upload/commit?source=manual",
+    r = client.post("/api/upload/commit?wait=1&source=manual",
                     files={"file": ("vulns.xml", XML_GENERIC, "application/xml")})
     assert r.status_code == 200
     data = r.json()
@@ -325,7 +325,7 @@ def test_commit_handles_mixed_open_and_fixed(client, db):
         "CVE-MIX-OPEN,mix-host,high,open,,mix-open-1\n"
         "CVE-MIX-FIX,mix-host,medium,fixed,2026-11-15,mix-fix-1\n"
     ).encode("utf-8")
-    r = client.post("/api/upload/commit?source=manual",
+    r = client.post("/api/upload/commit?wait=1&source=manual",
                     files={"file": ("mixed.csv", body, "text/csv")})
     assert r.status_code == 200
     data = r.json()
@@ -338,6 +338,37 @@ def test_commit_handles_mixed_open_and_fixed(client, db):
     assert by_id["mix-open-1"].closed_at is None
     assert by_id["mix-fix-1"].status == "fixed"
     assert by_id["mix-fix-1"].closed_at is not None
+
+
+def test_commit_runs_async_by_default_and_polling_shows_progress(client, db):
+    """Without wait=1 the upload returns 202 immediately with a SyncRun
+    id; the client polls /api/sync/runs/{id} until status moves off
+    `queued`/`running` into a terminal state."""
+    import time
+    body = (
+        "canonical_id,asset,severity\n"
+        "CVE-ASYNC-1,async-host,high\n"
+        "CVE-ASYNC-2,async-host,medium\n"
+    ).encode("utf-8")
+    r = client.post("/api/upload/commit?source=manual",
+                    files={"file": ("async.csv", body, "text/csv")})
+    assert r.status_code == 202
+    data = r.json()
+    assert data["status"] == "queued"
+    assert data["total_records"] == 2
+    run_id = data["run_id"]
+
+    # Poll briefly for the background thread to complete.
+    for _ in range(30):
+        time.sleep(0.1)
+        r2 = client.get(f"/api/sync/runs/{run_id}")
+        if r2.json()["status"] in ("ok", "error"):
+            break
+    final = r2.json()
+    assert final["status"] == "ok"
+    assert final["findings"] == 2
+    assert final["new"] == 2
+    assert final["percent_complete"] in (100.0, 100)
 
 
 def test_template_csv_demonstrates_both_open_and_fixed():
@@ -354,14 +385,14 @@ def test_template_csv_demonstrates_both_open_and_fixed():
 def test_commit_imports_json(client, db):
     body = (b'[{"canonical_id":"CVE-JCOMMIT-1","asset":"host-j1","severity":"high"},'
             b'{"canonical_id":"CVE-JCOMMIT-2","asset":"host-j2","severity":"medium"}]')
-    r = client.post("/api/upload/commit?source=manual",
+    r = client.post("/api/upload/commit?wait=1&source=manual",
                     files={"file": ("vulns.json", body, "application/json")})
     assert r.status_code == 200
     data = r.json()
     assert data["findings"] == 2
     assert data["new"] == 2
     # Re-upload: fully deduped.
-    r2 = client.post("/api/upload/commit?source=manual",
+    r2 = client.post("/api/upload/commit?wait=1&source=manual",
                      files={"file": ("vulns.json", body, "application/json")})
     assert r2.status_code == 200
     assert r2.json()["new"] == 0
