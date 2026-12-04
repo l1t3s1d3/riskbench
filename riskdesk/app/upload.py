@@ -80,7 +80,11 @@ _ALIAS_LOOKUP = {alias.lower(): canonical
 
 
 # Columns in the downloadable CSV template. Keep the required ones first so
-# a new user can fill the minimum set and go.
+# a new user can fill the minimum set and go. The `status` + `resolved_at`
+# columns let a single upload carry a mix of open and already-fixed
+# findings — status one of: open / fixed / verified_fixed / stale /
+# suppressed_at_source. Remediated rows should carry resolved_at so
+# remediation reporting has the right fix date.
 TEMPLATE_COLUMNS = [
     "canonical_id", "asset", "severity",
     "status", "category", "source", "source_finding_id",
@@ -89,7 +93,8 @@ TEMPLATE_COLUMNS = [
     "region", "environment", "owner", "business_unit",
     "internet_facing", "data_classification",
     "component", "component_version", "ecosystem",
-    "location", "fix_available", "fix_version", "first_detected", "last_seen",
+    "location", "fix_available", "fix_version",
+    "first_detected", "last_seen", "resolved_at",
     "source_url", "remediation", "description",
 ]
 
@@ -125,6 +130,7 @@ TEMPLATE_SAMPLE = {
     "fix_version": "1.1.1n",
     "first_detected": "2026-10-01",
     "last_seen": "2026-11-20",
+    "resolved_at": "",
     "source_url": "https://example.com/advisory/123",
     "remediation": "apt install openssl=1.1.1n-0ubuntu2.1",
     "description": "Buffer overflow in ssl handshake.",
@@ -132,11 +138,23 @@ TEMPLATE_SAMPLE = {
 
 
 def generate_template_csv() -> str:
-    """Download-ready CSV template with one example row and column help."""
+    """Download-ready CSV template with one open row and one already-fixed
+    row so uploaders see how to represent each kind."""
+    import csv as _csv
     buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=TEMPLATE_COLUMNS)
+    w = _csv.DictWriter(buf, fieldnames=TEMPLATE_COLUMNS)
     w.writeheader()
     w.writerow(TEMPLATE_SAMPLE)
+    fixed = dict(TEMPLATE_SAMPLE)
+    fixed.update({
+        "canonical_id": "CVE-2024-5678",
+        "source_finding_id": "vendor-124",
+        "status": "fixed",
+        "resolved_at": "2026-11-15",
+        "last_seen": "2026-11-15",
+        "component_version": "1.1.1n",
+    })
+    w.writerow(fixed)
     buf.seek(0)
     return buf.read()
 

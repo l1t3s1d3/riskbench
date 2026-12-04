@@ -123,3 +123,25 @@ def test_readyz_round_trips_the_db(client):
     r = client.get("/readyz")
     assert r.status_code == 200
     assert r.json()["ok"] is True
+
+
+def test_unhandled_exceptions_return_json():
+    """A 5xx response must carry a JSON body so the SPA's res.json() call
+    doesn't crash on 'Internal Server Error' plaintext."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    @app.get("/__boom")
+    def _boom():
+        raise RuntimeError("demo failure")
+    # raise_server_exceptions=False tells TestClient to go through the
+    # exception handler rather than re-raising the underlying exception.
+    c = TestClient(app, raise_server_exceptions=False)
+    try:
+        r = c.get("/__boom")
+        assert r.status_code == 500
+        body = r.json()
+        assert "RuntimeError" in body["detail"]
+        assert body["path"] == "/__boom"
+    finally:
+        app.router.routes = [rt for rt in app.router.routes
+                              if getattr(rt, "path", "") != "/__boom"]

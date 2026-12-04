@@ -316,6 +316,41 @@ def test_commit_imports_xml(client, db):
     assert data["new"] == 2
 
 
+def test_commit_handles_mixed_open_and_fixed(client, db):
+    """A single CSV upload can carry both open and already-remediated
+    findings; the sync lifecycle code sets closed_at from resolved_at and
+    records the status transition event."""
+    body = (
+        "canonical_id,asset,severity,status,resolved_at,source_finding_id\n"
+        "CVE-MIX-OPEN,mix-host,high,open,,mix-open-1\n"
+        "CVE-MIX-FIX,mix-host,medium,fixed,2026-11-15,mix-fix-1\n"
+    ).encode("utf-8")
+    r = client.post("/api/upload/commit?source=manual",
+                    files={"file": ("mixed.csv", body, "text/csv")})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["findings"] == 2
+
+    from sqlalchemy import select
+    rows = db.execute(select(Finding).where(Finding.source == "manual")).scalars().all()
+    by_id = {f.source_finding_id: f for f in rows}
+    assert by_id["mix-open-1"].status == "open"
+    assert by_id["mix-open-1"].closed_at is None
+    assert by_id["mix-fix-1"].status == "fixed"
+    assert by_id["mix-fix-1"].closed_at is not None
+
+
+def test_template_csv_demonstrates_both_open_and_fixed():
+    from app.upload import generate_template_csv
+    body = generate_template_csv()
+    lines = [ln for ln in body.splitlines() if ln.strip()]
+    assert len(lines) >= 3     # header + open + fixed
+    assert "status" in lines[0]
+    assert "resolved_at" in lines[0]
+    # The second data row should carry status=fixed and a resolved_at date.
+    assert ",fixed," in lines[2]
+
+
 def test_commit_imports_json(client, db):
     body = (b'[{"canonical_id":"CVE-JCOMMIT-1","asset":"host-j1","severity":"high"},'
             b'{"canonical_id":"CVE-JCOMMIT-2","asset":"host-j2","severity":"medium"}]')

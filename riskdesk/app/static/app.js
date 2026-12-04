@@ -4381,8 +4381,19 @@ async function _submitTicket(findingIds) {
     const res = await fetch(`/api/upload/${method}?source=${encodeURIComponent(src)}`, {
       method: 'POST', body: fd, headers: { 'X-RiskDesk-User': currentUser() },
     });
-    if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
-    return res.json();
+    const text = await res.text();
+    // Try to parse as JSON (preferred). If that fails, fall back to the
+    // raw body text — some upstream layers (reverse proxies, Fly's edge)
+    // can return a plain "Internal Server Error" for 5xx, which would
+    // otherwise crash the frontend with an "Unexpected token I" error.
+    let body;
+    try { body = text ? JSON.parse(text) : {}; }
+    catch { body = { detail: text }; }
+    if (!res.ok) {
+      const msg = body.detail || body.message || text || `HTTP ${res.status}`;
+      throw new Error(`${res.status}: ${msg}`);
+    }
+    return body;
   };
 
   previewBtn.onclick = async () => {

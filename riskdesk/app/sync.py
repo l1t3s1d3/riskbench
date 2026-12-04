@@ -392,6 +392,15 @@ def run_sync_from_records(caller_db, source: str, records: list[NormalizedRecord
         }
         from .cache import invalidate_all
         invalidate_all()
+        # Run the import-rules engine against the fresh findings so
+        # file-uploaded work goes through the same auto-tagging as a
+        # connector sync (routine-fix for in-SLA OS patches, etc.).
+        try:
+            from .import_rules import apply_rules
+            apply_rules(db)
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning("import rules failed on upload: %s", e)
         from .rollup import mark_stale
         mark_stale(db)
         db.close()
