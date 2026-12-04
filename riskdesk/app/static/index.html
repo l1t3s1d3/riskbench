@@ -359,16 +359,24 @@
     <div id="sourceCards" class="source-grid"></div>
 
     <div class="toolbar">
-      <div class="toolbar-left"><span class="count">Initial load from CSV / Excel</span></div>
+      <div class="toolbar-left"><span class="count">Import vulnerabilities from a file</span></div>
       <div class="toolbar-right">
         <a href="/api/upload/template.csv" class="btn-ghost">Download template</a>
       </div>
     </div>
     <div class="source-card" style="padding:14px 18px">
       <div class="hint" style="margin-bottom:10px">
-        Seed RiskDesk from a spreadsheet when you don't yet have a connector hooked up.
-        Rows dedupe on <code>(source, source_finding_id)</code>, so re-uploading an updated
-        file is safe and future connector syncs merge cleanly.
+        Upload <b>open or already-remediated</b> findings from a CSV, Excel,
+        JSON, or XML / Nessus / Wiz export. A single file can mix both — set
+        <code>status</code> to <code>open</code> for live findings or to
+        <code>fixed</code> / <code>verified_fixed</code> / <code>stale</code>
+        / <code>suppressed_at_source</code> for remediated ones (closed rows
+        should carry <code>resolved_at</code> so historical remediation
+        reporting has the right fix date). Every row runs through the same
+        upsert as a connector sync: dedup on
+        <code>(source, source_finding_id)</code>, status lifecycle events
+        recorded, and the enabled <a href="#" onclick="switchView('rules');return false">import rules</a>
+        fire against new findings on commit.
       </div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <label class="hint">Save as source:
@@ -391,40 +399,6 @@
     <div id="scheduleCards" class="source-grid"></div>
     <div class="toolbar"><div class="toolbar-left"><span class="count">Sync history</span></div></div>
     <div id="syncList" class="rows"></div>
-
-    <div class="toolbar">
-      <div class="toolbar-left"><span class="count">Wiz file import</span></div>
-      <div class="toolbar-right">
-        <label class="btn" style="cursor:pointer">
-          Import JSON
-          <input type="file" id="wizImportFile" accept=".json" hidden>
-        </label>
-      </div>
-    </div>
-    <div style="padding:0 18px 12px">
-      <div class="hint">Upload a Wiz vulnerability export (JSON). Accepts the format from Wiz Reports,
-      the GraphQL query builder output, or a raw <code>{"findings": [...]}</code> array.
-      This bypasses the live API and lets you validate schema mapping before configuring the connector.</div>
-      <div id="wizImportStatus" style="margin-top:8px"></div>
-    </div>
-
-    <div class="toolbar">
-      <div class="toolbar-left"><span class="count">Historical remediation import</span></div>
-      <div class="toolbar-right">
-        <label class="btn" style="cursor:pointer">
-          Import CSV
-          <input type="file" id="historicalImportFile" accept=".csv" hidden>
-        </label>
-      </div>
-    </div>
-    <div style="padding:0 18px 12px">
-      <div class="hint">Backload remediated findings from a CSV so prior remediation history is reportable.
-      Required columns: <code>canonical_id, source, asset, severity, first_detected, closed_at, status</code>.
-      Optional: <code>cve_id, title, category, component, component_version, source_finding_id, asset_type</code>.
-      <code>status</code> is one of fixed / verified_fixed / stale / suppressed_at_source.
-      Dates in ISO 8601 (<code>2026-04-12</code> or <code>2026-04-12T15:00:00Z</code>).</div>
-      <div id="historicalImportStatus" style="margin-top:8px"></div>
-    </div>
 
     <div class="toolbar">
       <div class="toolbar-left"><span class="count">CrowdStrike Falcon Diagnostics</span></div>
